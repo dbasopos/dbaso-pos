@@ -244,6 +244,7 @@
     <button class="itm" data-m="baru">🧾 Transaksi Baru</button>
     <button class="itm" data-m="riwayat">📜 Riwayat Transaksi</button>
     <button class="itm" data-m="kas">💸 Kas Keluar<small>Beli barang di cabang / biaya lain</small></button>
+    <button class="itm" data-m="masak" id="mnMasak" style="display:none;">🍚 Masak<small>Catat masak di cabang (mis. beras jadi nasi)</small></button>
     <button class="itm" data-m="tutup">🔒 Rekap Kas &amp; Tutup Kasir</button>
     <button class="itm" data-m="tampilan">🎨 Atur Tampilan<small>Urutan kategori, urutan produk, sembunyikan produk</small></button>
     <button class="itm" data-m="printer">🖨 Pengaturan Printer<small>Struk pembeli & tiket dapur (Bluetooth)</small></button>
@@ -260,7 +261,7 @@
 
 <script>
 'use strict';
-const VERSI_APP = '1.6 (28 Nov 2026)';
+const VERSI_APP = '1.7 (1 Des 2026)';
 // =====================================================================
 // PENYIMPANAN DI TABLET (IndexedDB, kunci -> nilai)
 // =====================================================================
@@ -286,7 +287,8 @@ const S = {
   syncJam: '',       // jam sync terakhir berhasil
   kasir: null,       // { id, nama } yang sedang aktif (tidak disimpan: setiap buka aplikasi minta PIN)
   shift: null,       // { id, idKasir, namaKasir, buka, modal }
-  antrian: { transaksi: [], kasKeluar: [], shift: [], serahTerima: [] },
+  antrian: { transaksi: [], kasKeluar: [], shift: [], serahTerima: [], masak: [] },
+  masakLokal: [],    // (1 Des) masak di cabang perangkat ini (maks 300)
   stokDraft: null,
   printer: [],       // printer Bluetooth perangkat ini: [{ id, nama, devId, lebar, nota, salinan, tiket, judul, kategori: ['*'] | [kode] }]   // { idShift, item: { kode: { kotak: [..], waktu } } } hitung stok harian (draft)
   riwayat: [],       // transaksi perangkat ini (terbaru dulu, maks 600)
@@ -301,11 +303,12 @@ const S = {
 };
 const simpanKe = (k) => DB.set(k, S[k]);
 async function muatSemua() {
-  for (const k of ['sesi', 'master', 'syncJam', 'shift', 'antrian', 'riwayat', 'kasLokal', 'simpanan', 'seq', 'stokDraft', 'printer']) {
+  for (const k of ['sesi', 'master', 'syncJam', 'shift', 'antrian', 'riwayat', 'kasLokal', 'masakLokal', 'simpanan', 'seq', 'stokDraft', 'printer']) {
     const v = await DB.get(k);
     if (v !== undefined) S[k] = v;
   }
-  S.antrian = Object.assign({ transaksi: [], kasKeluar: [], shift: [], serahTerima: [] }, S.antrian || {});
+  S.antrian = Object.assign({ transaksi: [], kasKeluar: [], shift: [], serahTerima: [], masak: [] }, S.antrian || {});
+  if (!Array.isArray(S.masakLokal)) S.masakLokal = [];
   if (S.shift && !S.shift.segmen) S.shift.segmen = { no: 1, idKasir: S.shift.idKasir, nama: S.shift.namaKasir, mulai: S.shift.buka, uangAwal: S.shift.modal };   // shift versi lama
   S.kr = (await DB.get('kr')) || krBaru();
 }
@@ -405,15 +408,15 @@ $('btnPasang').onclick = async () => {
     S.sesi = { server: server };
     const r = await api('login', { username: u, password: p, idPerangkat: lama && lama.idPerangkat || '', namaPerangkat: $('inNamaDev').value.trim() || 'Tablet kasir',
       cabang: $('inCabAdmin').value.trim() }, '');
-    const adaData = S.antrian.transaksi.length + S.antrian.kasKeluar.length + S.antrian.shift.length;
+    const adaData = S.antrian.transaksi.length + S.antrian.kasKeluar.length + S.antrian.shift.length + (S.antrian.masak || []).length;
     if (lama && lama.cabang && lama.cabang.kode !== r.cabang.kode && adaData) {
       S.sesi = lama;
       err.textContent = 'Tablet ini masih menyimpan ' + adaData + ' data ' + lama.cabang.nama + ' yang belum terkirim. Login dulu dengan akun ' + lama.cabang.nama + ' lalu Sync.';
       return;
     }
     if (lama && lama.cabang && lama.cabang.kode !== r.cabang.kode) {   // ganti cabang: buang data cabang lama
-      S.riwayat = []; S.kasLokal = []; S.simpanan = []; S.shift = null; S.kr = krBaru(); S.master = null;
-      await Promise.all(['riwayat', 'kasLokal', 'simpanan', 'shift', 'master'].map(simpanKe)); await simpanKr();
+      S.riwayat = []; S.kasLokal = []; S.masakLokal = []; S.simpanan = []; S.shift = null; S.kr = krBaru(); S.master = null;
+      await Promise.all(['riwayat', 'kasLokal', 'masakLokal', 'simpanan', 'shift', 'master'].map(simpanKe)); await simpanKr();
     }
     S.sesi = { server: server, token: r.token, idPerangkat: r.idPerangkat, kodePerangkat: r.kodePerangkat, cabang: r.cabang, akun: r.akun,
       namaPerangkat: $('inNamaDev').value.trim() || 'Tablet kasir' };
@@ -542,6 +545,7 @@ function stokSisa() {
     (it.opsi || []).forEach(o => (o.potong || []).forEach(b => { s[b.kode] = (s[b.kode] || 0) - b.jumlah * it.jumlah; }));
   }));
   S.antrian.kasKeluar.forEach(k => { if (k.jenis === 'BELI') s[k.kodeBarang] = (s[k.kodeBarang] || 0) + Number(k.jumlah); });
+  (S.antrian.masak || []).forEach(m => { s[m.kodeBahan] = (s[m.kodeBahan] || 0) - m.jumlahBahan; s[m.kodeHasil] = (s[m.kodeHasil] || 0) + m.jumlahHasil; });
   return s;
 }
 function pakaiKeranjang(kecuali) {   // barang terpakai oleh keranjang aktif
@@ -568,9 +572,10 @@ function cekStokPeringatan(potongPer, jumlah) {
 function gambarSemua() {
   $('barCab').textContent = S.sesi.cabang.nama;
   gambarSync(); gambarKategori(); gambarGrid(); gambarKeranjang(); gambarPrinter();
+  const mm = $('mnMasak'); if (mm) mm.style.display = (M() && (M().masak || []).length) ? '' : 'none';
   $('bdSimpanan').textContent = S.simpanan.length;
 }
-function belumTerkirim() { return S.antrian.transaksi.length + S.antrian.kasKeluar.length + (S.antrian.serahTerima || []).length; }
+function belumTerkirim() { return S.antrian.transaksi.length + S.antrian.kasKeluar.length + (S.antrian.serahTerima || []).length + (S.antrian.masak || []).length; }
 function gambarSync() {
   const el = $('stSync'), n = belumTerkirim();
   el.className = S.gagalSync && n ? 'gagal' : n ? 'belum' : '';
@@ -1209,8 +1214,9 @@ async function sinkron(paksa) {
       const kas = S.antrian.kasKeluar.slice(0, 50 - trx.length);
       const shf = S.antrian.shift.slice(0, 20);
       const srh = S.antrian.serahTerima.slice(0, 30);
-      if (!trx.length && !kas.length && !shf.length && !srh.length) break;
-      const r = await api('kirim', { transaksi: trx, kasKeluar: kas, shift: shf, serahTerima: srh });
+      const msk = (S.antrian.masak || []).slice(0, Math.max(0, 50 - trx.length - kas.length));
+      if (!trx.length && !kas.length && !shf.length && !srh.length && !msk.length) break;
+      const r = await api('kirim', { transaksi: trx, kasKeluar: kas, shift: shf, serahTerima: srh, masak: msk });
       const okSrh = {}; (r.serahTerima || []).forEach(x => { okSrh[x.id] = x; });
       S.antrian.serahTerima = S.antrian.serahTerima.filter(x => !okSrh[x.id]);
       (r.serahTerima || []).filter(x => x.status === 'DITOLAK').forEach(x => tumpuk('⚠ Serah terima ditolak server: ' + x.pesan, 6000));
@@ -1225,10 +1231,11 @@ async function sinkron(paksa) {
       };
       S.antrian.transaksi = S.antrian.transaksi.filter(beres(trx, r.transaksi, S.riwayat));
       S.antrian.kasKeluar = S.antrian.kasKeluar.filter(beres(kas, r.kasKeluar, S.kasLokal));
+      if (msk.length) S.antrian.masak = S.antrian.masak.filter(beres(msk, r.masak, S.masakLokal));
       const okShift = {}; (r.shift || []).forEach(x => { okShift[x.id] = true; });
       S.antrian.shift = S.antrian.shift.filter((x, i) => !(i < shf.length && okShift[x.id]));
-      await Promise.all([simpanKe('antrian'), simpanKe('riwayat'), simpanKe('kasLokal')]);
-      const tolak = (r.transaksi || []).concat(r.kasKeluar || []).filter(x => x.status === 'DITOLAK');
+      await Promise.all([simpanKe('antrian'), simpanKe('riwayat'), simpanKe('kasLokal'), simpanKe('masakLokal')]);
+      const tolak = (r.transaksi || []).concat(r.kasKeluar || []).concat(r.masak || []).filter(x => x.status === 'DITOLAK');
       if (tolak.length) tumpuk('⚠ ' + tolak.length + ' data DITOLAK server: ' + tolak[0].pesan + '\nLapor admin. Lihat di Riwayat.', 6000);
     }
     // 2) ambil data terbaru
@@ -1271,6 +1278,7 @@ function menuAksi(m) {
   else if (m === 'simpanan') dialogSimpanan();
   else if (m === 'riwayat') dialogRiwayat();
   else if (m === 'kas') dialogKas();
+  else if (m === 'masak') dialogMasak();
   else if (m === 'tutup') dialogTutup();
   else if (m === 'tampilan') dialogTampilan();
   else if (m === 'printer') dialogPrinter();
@@ -1325,6 +1333,51 @@ function dialogKas() {
   } }]);
   $('mIsi').onclick = e => { const b = e.target.closest('button[data-j]'); if (!b || b.disabled) return; jenis = b.dataset.j; gambar(); };
   gambar();
+}
+// ---------- (1 Des) masak di cabang: mis. beras 1.200 g -> nasi 2.700 g ----------
+function dialogMasak() {
+  if (!S.shift) { tumpuk('Buka kasir dulu.'); return; }
+  const resep = M().masak || [];
+  if (!resep.length) { tumpuk('Belum ada resep masak untuk cabang ini (diatur admin di Hub).'); return; }
+  let r = resep[0], hasilDiubah = false;
+  const angkaIn = v => Number(String(v || '').replace(/\./g, '').replace(',', '.'));
+  const gambar = () => {
+    const hariIni = waktu().slice(0, 10);
+    const tadi = (S.masakLokal || []).filter(m => m.waktu.slice(0, 10) === hariIni);
+    $('mIsi').innerHTML = (resep.length > 1 ? '<div class="pilih" style="margin-bottom:8px;">' + resep.map(x => '<button data-r="' + esc(x.kode) + '" class="' + (x === r ? 'on' : '') + '">' + esc(x.nama) + '</button>').join('') + '</div>' : '<div style="font-weight:700; margin-bottom:6px;">' + esc(r.nama) + '</div>') +
+      '<label class="lbl" for="msBahan">' + esc(r.bahan.nama) + ' yang dimasak (' + esc(r.bahan.satuan) + ')</label>' +
+      (r.pilihan.length ? '<div class="pilih" style="margin-bottom:6px;">' + r.pilihan.map(v => '<button data-v="' + v + '">' + angka(v) + ' ' + esc(r.bahan.satuan) + '</button>').join('') + '</div>' : '') +
+      '<input id="msBahan" inputmode="decimal" class="angkaBesar">' +
+      '<label class="lbl" for="msHasil">Hasil ' + esc(r.hasil.nama) + ' (' + esc(r.hasil.satuan) + ')</label><input id="msHasil" inputmode="decimal" class="angkaBesar">' +
+      '<div class="hint" id="msInfo" style="margin-top:4px;">Hasil terisi otomatis dari standar (' + (function () { const c = r.pilihan.length ? Math.max.apply(null, r.pilihan) : 1000;
+        return angka(c) + ' ' + esc(r.bahan.satuan) + ' ' + esc(r.bahan.nama) + ' = ' + angka(Math.round(c * r.rasio)) + ' ' + esc(r.hasil.satuan) + ' ' + esc(r.hasil.nama); })() + '). Kalau ditimbang, ganti dengan berat sebenarnya.</div>' +
+      '<div class="err" id="msErr"></div>' +
+      (tadi.length ? '<div class="hint" style="margin-top:10px;"><b>Masak hari ini:</b><br>' + tadi.map(m => esc(m.waktu.slice(11, 16) + ' · ' + angka(m.jumlahBahan) + ' ' + m.satuanBahan + ' → ' + angka(m.jumlahHasil) + ' ' + m.satuanHasil + ' · ' + m.namaKasir) +
+        ' ' + pillStatus(m.status, m.pesan)).join('<br>') + '</div>' : '');
+    const b = $('msBahan'), h = $('msHasil');
+    b.oninput = () => { if (!hasilDiubah) { const v = angkaIn(b.value); h.value = v > 0 ? String(Math.round(v * r.rasio)) : ''; } };
+    h.oninput = () => { hasilDiubah = h.value.trim() !== ''; };
+  };
+  modal('Masak', '', [{ t: 'Simpan', c: 'merah', f: async () => {
+    const jb = angkaIn($('msBahan').value), jh = angkaIn($('msHasil').value), err = $('msErr');
+    if (!(jb > 0)) { err.textContent = 'Isi jumlah ' + r.bahan.nama + ' yang dimasak.'; return; }
+    if (!(jh > 0)) { err.textContent = 'Isi hasil ' + r.hasil.nama + '.'; return; }
+    const std = jb * r.rasio;
+    if (Math.abs(jh - std) > std * 0.15 && !confirm('Hasil ' + angka(jh) + ' ' + r.hasil.satuan + ' beda jauh dari standar ' + angka(Math.round(std)) + '. Sudah benar?')) return;
+    const m = { id: uuid(), no: nomorBaru('M'), idShift: S.shift.id, seg: S.shift.segmen ? S.shift.segmen.no : 1, idKasir: S.kasir.id, namaKasir: S.kasir.nama, waktu: waktu(),
+      kodeResep: r.kode, kodeBahan: r.bahan.kode, jumlahBahan: jb, kodeHasil: r.hasil.kode, jumlahHasil: jh };
+    S.antrian.masak.push(m);
+    S.masakLokal.unshift(Object.assign({}, m, { namaResep: r.nama, satuanBahan: r.bahan.satuan, satuanHasil: r.hasil.satuan, status: 'BELUM' }));
+    if (S.masakLokal.length > 300) S.masakLokal.length = 300;
+    await Promise.all([simpanKe('antrian'), simpanKe('masakLokal')]);
+    tutupModal(); gambarSemua(); tumpuk(r.nama + ' dicatat: ' + angka(jb) + ' ' + r.bahan.satuan + ' ' + r.bahan.nama + ' → ' + angka(jh) + ' ' + r.hasil.satuan + ' ' + r.hasil.nama + '.'); sinkron();
+  } }]);
+  $('mIsi').onclick = e => {
+    const x = e.target.closest('button[data-r]'); if (x) { r = resep.find(y => y.kode === x.dataset.r) || r; hasilDiubah = false; gambar(); return; }
+    const v = e.target.closest('button[data-v]'); if (v) { $('msBahan').value = v.dataset.v; hasilDiubah = false; $('msBahan').oninput(); }
+  };
+  gambar();
+  setTimeout(() => { const b = $('msBahan'); if (b) b.focus(); }, 50);
 }
 function dialogKasRiwayat() {
   const l = S.kasLokal.filter(k => S.shift && k.idShift === S.shift.id);
@@ -1472,6 +1525,7 @@ function terpakaiSetelah(kode, w) {
     });
   });
   S.kasLokal.forEach(k => { if (k.idShift === S.shift.id && k.jenis === 'BELI' && k.kodeBarang === kode && k.waktu > w) n += Number(k.jumlah) || 0; });   // beli cabang juga mengubah stok
+  (S.masakLokal || []).forEach(m => { if (m.idShift === S.shift.id && m.waktu > w && m.status !== 'DITOLAK') { if (m.kodeBahan === kode) n += m.jumlahBahan; if (m.kodeHasil === kode) n += m.jumlahHasil; } });   // masak mengubah stok bahan & hasil
   return n;
 }
 function statusStok() {   // { lengkap, kurang: [nama], ulang: [{nama, n}] }
