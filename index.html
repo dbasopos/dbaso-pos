@@ -120,6 +120,8 @@
   .step button { width:44px; padding:0; background:#fff; color:var(--navy); border:1px solid #cbd5e1; font-size:20px; }
   .step span { min-width:28px; text-align:center; font-weight:700; }
   .angkaBesar { font-size:26px; font-weight:800; text-align:center; }
+  .kt.def { color:#9aa3af; }
+  .kt:focus { font-weight:800; color:inherit; }
   .menu { position:fixed; inset:0; z-index:40; display:none; }
   .menu.on { display:block; }
   .menu .tirai { position:absolute; inset:0; background:rgba(15,23,42,.45); }
@@ -261,7 +263,7 @@
 
 <script>
 'use strict';
-const VERSI_APP = '1.7 (1 Des 2026)';
+const VERSI_APP = '1.8 (1 Des 2026)';
 // =====================================================================
 // PENYIMPANAN DI TABLET (IndexedDB, kunci -> nilai)
 // =====================================================================
@@ -1544,21 +1546,27 @@ function dialogStokHarian() {
   if (!l.length) { modal('Hitung stok harian', '<div class="kosongInfo">Cabang ini tidak punya barang wajib dihitung (diatur admin di Hub).</div>', [], null, { luar: true }); return; }
   const d = draftStok(), st = statusStok();
   const ulang = {}; st.ulang.forEach(x => { ulang[x.kode] = x.n; });
-  modal('Hitung stok harian', '<div class="hint">Hitung sisa barang di cabang. Kotak kosong = 0, tapi tiap barang minimal 1 kotak diisi. Simpan sebagai draft, bisa diperbaiki sampai tutup kasir.</div>' +
+  modal('Hitung stok harian', '<div class="hint">Hitung sisa barang di cabang. Semua kotak awalnya <b>0</b> (abu-abu): tekan kotaknya, angka langsung tertandai, ketik jumlahnya. Barang yang dibiarkan 0 abu-abu akan ditanyakan saat simpan. Simpan sebagai draft, bisa diperbaiki sampai tutup kasir.</div>' +
     '<table class="tbl" style="margin-top:8px;">' + l.map(b => {
       const x = d.item[b.kode] || { kotak: [] }, n = Math.max(1, b.kotak || 1);
       return '<tr data-k="' + esc(b.kode) + '"><td style="min-width:120px;"><b>' + esc(b.nama) + '</b><div class="hint">' + esc(b.satuan) + '</div>' +
         (ulang[b.kode] ? '<div class="hint" style="color:var(--merah); font-weight:700;">terjual ' + angka(ulang[b.kode]) + ' setelah dihitung, hitung ulang</div>' : '') + '</td>' +
         '<td><div style="display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end;">' +
-          Array.from({ length: n }, (_, i) => '<input class="kt" inputmode="decimal" style="width:72px; text-align:right;' + (ulang[b.kode] ? ' border-color:var(--merah);' : '') + '" value="' + esc(x.kotak[i] === undefined ? '' : x.kotak[i]) + '" aria-label="' + esc(b.nama) + ' kotak ' + (i + 1) + '">').join('') +
+          Array.from({ length: n }, (_, i) => { const def = !d.item[b.kode]; const v = def ? '0' : (x.kotak[i] === undefined ? '' : x.kotak[i]);
+            return '<input class="kt' + (def ? ' def' : '') + '" inputmode="decimal" style="width:72px; text-align:right;' + (ulang[b.kode] ? ' border-color:var(--merah);' : '') + '" value="' + esc(v) + '" aria-label="' + esc(b.nama) + ' kotak ' + (i + 1) + '">'; }).join('') +
         '</div></td><td class="r" style="width:80px;"><b class="jml">' + angka(jumlahKotak(x.kotak)) + '</b></td></tr>';
     }).join('') + '</table><div class="err" id="stkErr"></div>',
     [{ t: 'Batal', c: 'ghost', f: tutupModal }, { t: 'Simpan draft', c: 'hijau', f: async () => {
       const lama = draftStok().item, baru = {}, w = waktu();
+      // (1 Des) barang yang masih 0 bawaan (belum disentuh) ditanyakan: OK = habis (0), Batal = biarkan belum dihitung
+      const belumSentuh = Array.from(document.querySelectorAll('#mIsi tr[data-k]')).filter(tr => { const k = tr.querySelectorAll('.kt'); return k.length && Array.from(k).every(i => i.classList.contains('def')); });
+      const anggapNol = !belumSentuh.length || confirm(belumSentuh.length + ' barang masih 0 bawaan (belum diisi):\n' + belumSentuh.map(tr => '• ' + tr.querySelector('b').textContent).join('\n') +
+        '\n\nOK = memang HABIS (dicatat 0).\nBatal = biarkan belum dihitung, isi nanti.');
       document.querySelectorAll('#mIsi tr[data-k]').forEach(tr => {
         const k = tr.dataset.k, kotak = Array.from(tr.querySelectorAll('.kt')).map(i => i.value.trim().replace(',', '.'));
         const ada = kotak.some(v => v !== '');
         if (!ada) return;
+        if (!anggapNol && belumSentuh.indexOf(tr) > -1) return;
         const sama = lama[k] && JSON.stringify(lama[k].kotak) === JSON.stringify(kotak);
         baru[k] = { kotak: kotak, waktu: sama && !ulang[k] ? lama[k].waktu : w };
       });
@@ -1568,7 +1576,9 @@ function dialogStokHarian() {
       tutupModal();
       tumpuk(s2.lengkap ? '✓ Hitung stok harian lengkap. Bisa tutup kasir.' : 'Draft tersimpan. Belum dihitung: ' + s2.kurang.join(', '), 4000);
     } }]);
+  document.querySelectorAll('#mIsi .kt').forEach(i => i.addEventListener('focus', () => { setTimeout(() => { try { i.select(); } catch (e) {} }, 0); }));   // tekan kotak = angka tertandai, langsung ketik
   document.querySelectorAll('#mIsi .kt').forEach(i => i.addEventListener('input', () => {
+    i.classList.remove('def');
     i.value = i.value.replace(/[^\d.,]/g, ''); i.style.borderColor = '';
     const tr = i.closest('tr'); tr.querySelector('.jml').textContent = angka(jumlahKotak(Array.from(tr.querySelectorAll('.kt')).map(x => x.value.replace(',', '.'))));
   }));
