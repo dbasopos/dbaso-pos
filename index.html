@@ -87,6 +87,11 @@
   .brs .n .cat { display:inline-block; margin-top:3px; background:#fff7ed; color:#9a3412; border:1px solid #fed7aa; border-radius:6px; padding:0 6px; font-size:12px; }
   .brs .r { font-weight:700; white-space:nowrap; }
   .brs.tolak { background:#fef2f2; }
+  .brs.promo { background:#f0fdf4; }
+  .brs.promo .r { color:var(--hijau); }
+  .brs.promo.lepas { background:#f8fafc; color:var(--abu); }
+  .brs.promo.lepas .r { color:var(--abu); text-decoration:line-through; }
+  .promoTag { display:inline-block; background:#dcfce7; color:#166534; border-radius:6px; padding:0 6px; font-size:12px; font-weight:700; margin-top:2px; }
   .krBawah { border-top:1px solid var(--garis); padding:10px 12px; }
   .krBawah .ln { display:flex; justify-content:space-between; margin:2px 0; }
   .krBawah .tot { font-size:20px; font-weight:800; }
@@ -221,6 +226,7 @@
       <div id="krList"></div>
       <div class="krBawah">
         <div class="ln"><span>Subtotal</span><span id="krSub">Rp 0</span></div>
+        <div id="krPromo"></div>
         <div class="ln" id="krDiskonLn" style="display:none; color:var(--merah);"><span id="krDiskonLbl">Diskon</span><span id="krDiskon"></span></div>
         <div class="ln tot"><span>Total</span><span id="krTot">Rp 0</span></div>
         <div style="display:flex; gap:8px; margin-top:8px;">
@@ -263,7 +269,7 @@
 
 <script>
 'use strict';
-const VERSI_APP = '1.8 (1 Des 2026)';
+const VERSI_APP = '1.9 (5 Des 2026)';
 // =====================================================================
 // PENYIMPANAN DI TABLET (IndexedDB, kunci -> nilai)
 // =====================================================================
@@ -314,7 +320,7 @@ async function muatSemua() {
   if (S.shift && !S.shift.segmen) S.shift.segmen = { no: 1, idKasir: S.shift.idKasir, nama: S.shift.namaKasir, mulai: S.shift.buka, uangAwal: S.shift.modal };   // shift versi lama
   S.kr = (await DB.get('kr')) || krBaru();
 }
-function krBaru() { return { tipe: 'TOKO', pelanggan: '', item: [], diskon: null }; }
+function krBaru() { return { tipe: 'TOKO', pelanggan: '', item: [], diskon: null, lepas: [] }; }
 const simpanKr = () => DB.set('kr', S.kr);
 
 // =====================================================================
@@ -555,6 +561,7 @@ function pakaiKeranjang(kecuali) {   // barang terpakai oleh keranjang aktif
   S.kr.item.forEach(it => { if (it === kecuali) return;
     (it.potong || []).forEach(b => { s[b.kode] = (s[b.kode] || 0) + b.jumlah * it.jumlah; });
     (it.opsi || []).forEach(o => (o.potong || []).forEach(b => { s[b.kode] = (s[b.kode] || 0) + b.jumlah * it.jumlah; })); });
+  hitungKr().gratis.forEach(x => { if (!x.lepas) x.potong.forEach(b => { s[b.kode] = (s[b.kode] || 0) + b.jumlah * x.jumlah; }); });   // (5 Des) hadiah promo
   return s;
 }
 function cekStokPeringatan(potongPer, jumlah) {
@@ -654,10 +661,55 @@ function hitungBaris(it, tipe) {
 function hitungKr() {
   let sub = 0, tolak = 0;
   const brs = S.kr.item.map(it => { const h = hitungBaris(it, S.kr.tipe); if (h.tolak) tolak++; sub += h.subtotal; return h; });
+  // (5 Des) promo otomatis: hadiah gratis + potongan harga paket
+  const pr = hitungPromo(S.kr.item.map((it, i) => ({ kode: it.kode, jumlah: it.jumlah, hargaProduk: brs[i].tolak ? 0 : brs[i].hargaProduk })), S.kr.tipe, waktu());
+  const lepas = S.kr.lepas || [];
+  const gratis = pr.gratis.map(x => Object.assign(x, { lepas: lepas.indexOf(x.promo) > -1 }));
+  const promoRp = pr.potongan.reduce((a, x) => a + x.rp, 0);
+  const dasar = sub - promoRp;
   let dsk = 0;
   const d = S.kr.diskon;
-  if (d) dsk = d.jenis === 'PERSEN' ? Math.round(sub * d.nilai / 100) : Math.min(d.nilai, sub);
-  return { brs: brs, sub: sub, diskon: dsk, total: sub - dsk, tolak: tolak };
+  if (d) dsk = d.jenis === 'PERSEN' ? Math.round(dasar * d.nilai / 100) : Math.min(d.nilai, dasar);
+  return { brs: brs, sub: sub, potongan: pr.potongan, promoRp: promoRp, gratis: gratis, diskon: dsk, total: dasar - dsk, tolak: tolak };
+}
+// ---------- PROMO (5 Des). Aturan SAMA dengan server (PromoPOS_Code.gs promoAktifPOS_ / hitungPromoPOS_) ----------
+// waktu 'yyyy-MM-dd HH:mm:ss' = jam tablet
+function promoAktif(p, w, tipe) {
+  if (!p.aktif) return false;
+  const tgl = w.slice(0, 10), jam = w.slice(11, 16);
+  if (p.mulai && tgl < p.mulai) return false;
+  if (p.selesai && tgl > p.selesai) return false;
+  if (p.hari && p.hari.length) { const d = new Date(tgl + 'T00:00:00Z').getUTCDay(); if (p.hari.indexOf(d === 0 ? 7 : d) < 0) return false; }
+  if (p.jamMulai && jam < p.jamMulai) return false;
+  if (p.jamSelesai && jam >= p.jamSelesai) return false;
+  if (p.tipe && p.tipe.length && p.tipe.indexOf(tipe) < 0) return false;
+  return true;
+}
+function hitungPromo(baris, tipe, w) {
+  const q = {}, harga = {};
+  baris.forEach(b => { q[b.kode] = (q[b.kode] || 0) + b.jumlah; if (!(b.kode in harga)) harga[b.kode] = b.hargaProduk; });
+  const aktif = (M().promo || []).filter(p => promoAktif(p, w, tipe));
+  const sisa = Object.assign({}, q), potongan = [], gratis = [];
+  aktif.filter(p => p.jenis === 'HARGA_JUMLAH').sort((a, b) => b.jumlahSyarat - a.jumlahSyarat || (a.kode < b.kode ? -1 : 1)).forEach(p => {
+    const n = p.jumlahSyarat, h = harga[p.kodeProduk];
+    if (!(n > 0) || !(h > 0)) return;
+    const paket = Math.floor((sisa[p.kodeProduk] || 0) / n), hemat = n * h - p.hargaPaket;
+    if (!paket || hemat <= 0) return;
+    sisa[p.kodeProduk] -= paket * n;
+    potongan.push({ kode: p.kode, nama: p.nama, paket: paket, rp: paket * hemat });
+  });
+  aktif.filter(p => p.jenis === 'GRATIS' && p.hadiah).forEach(p => {
+    const k = p.jumlahSyarat > 0 ? Math.floor((q[p.kodeProduk] || 0) / p.jumlahSyarat) : 0;
+    if (k > 0 && p.jumlahHadiah > 0) gratis.push({ promo: p.kode, namaPromo: p.nama, kode: p.hadiah.kode, nama: p.hadiah.nama, jumlah: k * p.jumlahHadiah,
+      potong: (p.hadiah.potong || []).map(b => ({ kode: b.kode, jumlah: b.jumlah })) });
+  });
+  return { potongan: potongan, gratis: gratis };
+}
+// promo yang hampir didapat (untuk info kasir): kurang berapa lagi
+function promoHampir(tipe) {
+  const q = {}; S.kr.item.forEach(it => { q[it.kode] = (q[it.kode] || 0) + it.jumlah; });
+  return (M().promo || []).filter(p => promoAktif(p, waktu(), tipe) && q[p.kodeProduk] && p.jumlahSyarat > 1 && q[p.kodeProduk] % p.jumlahSyarat)
+    .map(p => ({ nama: p.nama, kurang: p.jumlahSyarat - q[p.kodeProduk] % p.jumlahSyarat }));
 }
 function teksPilihan(it) {
   const p = produkMap()[it.kode];
@@ -673,8 +725,13 @@ function gambarKeranjang() {
       (tp ? '<small>' + esc(tp) + '</small>' : '') + (it.catatan ? '<span class="cat">' + esc(it.catatan) + '</span>' : '') +
       (b.tolak ? '<small style="color:var(--merah);">tidak dijual di ' + esc(namaTipe(S.kr.tipe)) + '</small>' : '') +
       '</span><span class="r">' + rp(b.subtotal) + '</span></button>';
-  }).join('') : '<div class="kosongInfo">Keranjang kosong.<br>Tap produk untuk menambah.</div>';
+  }).join('') + h.gratis.map((x, i) => '<button class="brs promo' + (x.lepas ? ' lepas' : '') + '" data-g="' + i + '"><span class="q">' + x.jumlah + '×</span><span class="n"><b>' + esc(x.nama) + '</b>' +
+      '<span class="promoTag">🎁 ' + esc(x.namaPromo) + '</span>' + (x.lepas ? '<small>dilepas (pembeli tidak mau) · tekan untuk kembalikan</small>' : '<small>hadiah · tekan kalau pembeli tidak mau</small>') +
+      '</span><span class="r">GRATIS</span></button>').join('') +
+    promoHampir(S.kr.tipe).map(x => '<div class="hint" style="padding:6px 12px; color:#166534;">🎁 Tambah ' + x.kurang + ' lagi untuk promo ' + esc(x.nama) + '</div>').join('')
+    : '<div class="kosongInfo">Keranjang kosong.<br>Tap produk untuk menambah.</div>';
   $('krSub').textContent = rp(h.sub);
+  $('krPromo').innerHTML = h.potongan.map(x => '<div class="ln" style="color:var(--hijau);"><span>🎁 ' + esc(x.nama) + (x.paket > 1 ? ' ×' + x.paket : '') + '</span><span>− ' + rp(x.rp) + '</span></div>').join('');
   $('krDiskonLn').style.display = h.diskon ? '' : 'none';
   if (S.kr.diskon) { $('krDiskonLbl').textContent = 'Diskon ' + (S.kr.diskon.jenis === 'PERSEN' ? S.kr.diskon.nilai + '% ' : '') + '(' + S.kr.diskon.namaAlasan + ')'; $('krDiskon').textContent = '− ' + rp(h.diskon); }
   $('krTot').textContent = rp(h.total);
@@ -752,7 +809,16 @@ function dialogOpsi(p, edit) {
   gambar();
 }
 // ---------- ubah baris (jumlah, catatan, hapus) ----------
-$('krList').onclick = e => { const b = e.target.closest('.brs'); if (!b) return; dialogBaris(Number(b.dataset.i)); };
+$('krList').onclick = e => {
+  const b = e.target.closest('.brs'); if (!b) return;
+  if (b.dataset.g !== undefined) {   // (5 Des) hadiah promo: lepas / kembalikan
+    const x = hitungKr().gratis[Number(b.dataset.g)]; if (!x) return;
+    const ubah = () => { S.kr.lepas = S.kr.lepas || []; if (x.lepas) S.kr.lepas = S.kr.lepas.filter(k => k !== x.promo); else S.kr.lepas.push(x.promo); simpanKr(); gambarKeranjang(); gambarGrid(); };
+    if (x.lepas) ubah(); else tanya('Lepas hadiah?', x.jumlah + ' × ' + x.nama + ' (' + x.namaPromo + ') tidak diberikan & stoknya tidak dipotong. Bisa dikembalikan lagi.', ubah, 'Lepas hadiah', 'merah');
+    return;
+  }
+  dialogBaris(Number(b.dataset.i));
+};
 function dialogBaris(i) {
   const it = S.kr.item[i];
   const p = produkMap()[it.kode];
@@ -816,13 +882,13 @@ $('btnTitik').onclick = () => {
       '<label class="lbl" for="inDsk">' + (jenis === 'PERSEN' ? 'Diskon (%)' : 'Diskon (Rp)') + '</label><input id="inDsk" inputmode="numeric" class="angkaBesar" value="' + esc(d.nilai ? (jenis === 'NOMINAL' ? Number(d.nilai).toLocaleString('id-ID') : d.nilai) : '') + '">' +
       '<label class="lbl" for="inAlasan">Alasan (wajib)</label><select id="inAlasan"><option value="">-- pilih alasan --</option>' +
         M().alasan.map(a => '<option value="' + esc(a.kode) + '"' + (d.kode === a.kode ? ' selected' : '') + '>' + esc(a.nama) + '</option>').join('') + '</select>' +
-      '<div class="hint" style="margin-top:8px;">Subtotal ' + rp(hitungKr().sub) + '. Diskon berlaku untuk seluruh transaksi.</div><div class="err" id="dskErr"></div>';
+      '<div class="hint" style="margin-top:8px;">' + (hitungKr().promoRp ? 'Subtotal setelah promo ' : 'Subtotal ') + rp(hitungKr().sub - hitungKr().promoRp) + '. Diskon berlaku untuk seluruh transaksi.</div><div class="err" id="dskErr"></div>';
     if (jenis === 'NOMINAL') pasangRupiah($('inDsk'));
   };
   modal('Diskon transaksi', '', [{ t: 'Hapus diskon', c: 'ghost', f: () => { S.kr.diskon = null; simpanKr(); tutupModal(); gambarKeranjang(); } },
     { t: 'Pakai', f: () => {
       const v = jenis === 'PERSEN' ? Number(String($('inDsk').value).replace(',', '.')) : nilaiRupiah($('inDsk'));
-      const kode = $('inAlasan').value, sub = hitungKr().sub;
+      const kode = $('inAlasan').value, hk = hitungKr(), sub = hk.sub - hk.promoRp;
       if (!(v > 0)) { $('dskErr').textContent = 'Isi nilai diskon.'; return; }
       if (jenis === 'PERSEN' && v > 100) { $('dskErr').textContent = 'Maksimal 100%.'; return; }
       if (jenis === 'NOMINAL' && v > sub) { $('dskErr').textContent = 'Diskon lebih besar dari subtotal.'; return; }
@@ -931,7 +997,9 @@ async function selesaiTransaksi(h, metode, dibayar) {
     pelanggan: S.kr.pelanggan,
     item: S.kr.item.map((it, i) => { const b = h.brs[i]; return { kode: it.kode, nama: it.nama, jumlah: it.jumlah, hargaProduk: b.hargaProduk,
       opsi: b.opsi.map(o => ({ grup: o.grup, nama: o.nama, harga: o.harga, potong: o.potong })), hargaSatuan: b.hargaSatuan, subtotal: b.subtotal,
-      catatan: it.catatan || '', potong: it.potong || [] }; }),
+      catatan: it.catatan || '', potong: it.potong || [] }; }).concat(h.gratis.filter(x => !x.lepas).map(x => ({ kode: x.kode, nama: x.nama, jumlah: x.jumlah, hargaProduk: 0,
+      opsi: [], hargaSatuan: 0, subtotal: 0, catatan: '', potong: x.potong, promo: x.promo, namaPromo: x.namaPromo }))),
+    promo: h.potongan.map(x => ({ kode: x.kode, nama: x.nama, rp: x.rp })), promoRp: h.promoRp,
     subtotal: h.sub, diskon: S.kr.diskon ? { jenis: S.kr.diskon.jenis, nilai: S.kr.diskon.nilai, rp: h.diskon, kode: S.kr.diskon.kode, nama: S.kr.diskon.namaAlasan } : {},
     total: h.total, metode: metode, dibayar: dibayar, kembali: metode === 'TUNAI' ? dibayar - h.total : 0
   };
@@ -948,8 +1016,10 @@ async function selesaiTransaksi(h, metode, dibayar) {
 function htmlStruk(t) {
   return '<table class="tbl">' + t.item.map(it => '<tr><td>' + it.jumlah + '× ' + esc(it.nama) +
       (it.opsi.length ? '<div class="hint">' + esc(ringkasOpsi(it.opsi)) + '</div>' : '') + (it.catatan ? '<div class="hint" style="color:#9a3412;">* ' + esc(it.catatan) + '</div>' : '') +
-      '</td><td class="r">' + rp(it.subtotal) + '</td></tr>').join('') +
+      (it.promo ? '<div class="hint" style="color:var(--hijau);">🎁 ' + esc(it.namaPromo || 'Promo') + '</div>' : '') +
+      '</td><td class="r">' + (it.promo ? 'GRATIS' : rp(it.subtotal)) + '</td></tr>').join('') +
     '<tr><td>Subtotal</td><td class="r">' + rp(t.subtotal) + '</td></tr>' +
+    (t.promo || []).map(x => '<tr><td style="color:var(--hijau);">🎁 ' + esc(x.nama) + '</td><td class="r" style="color:var(--hijau);">− ' + rp(x.rp) + '</td></tr>').join('') +
     (t.diskon && t.diskon.rp ? '<tr><td>Diskon ' + (t.diskon.jenis === 'PERSEN' ? t.diskon.nilai + '% ' : '') + '(' + esc(t.diskon.nama) + ')</td><td class="r">− ' + rp(t.diskon.rp) + '</td></tr>' : '') +
     '<tr><td><b>Total</b></td><td class="r"><b>' + rp(t.total) + '</b></td></tr>' +
     '<tr><td>' + esc(namaMetode(t.metode)) + '</td><td class="r">' + rp(t.dibayar) + '</td></tr>' +
@@ -1063,12 +1133,16 @@ function bytesNota(t, p) {
   if (t.pelanggan) e.ln('Pelanggan: ' + t.pelanggan);
   e.garis();
   t.item.forEach(it => {
-    e.baris(it.jumlah + 'x ' + it.nama, angkaRp(it.subtotal), '   ');
+    e.baris(it.jumlah + 'x ' + it.nama, it.promo ? 'GRATIS' : angkaRp(it.subtotal), '   ');
     if (it.opsi && it.opsi.length) e.sisip(ringkasOpsi(it.opsi), '   ');
     if (it.catatan) e.sisip('* ' + it.catatan, '   ');
+    if (it.promo) e.sisip('Promo: ' + (it.namaPromo || it.promo), '   ');
   });
   e.garis();
-  if (t.diskon && t.diskon.rp) { e.baris('Subtotal', angkaRp(t.subtotal)); e.baris('Diskon' + (t.diskon.jenis === 'PERSEN' ? ' ' + t.diskon.nilai + '%' : ''), '-' + angkaRp(t.diskon.rp)); }
+  const adaPromo = (t.promo || []).length;
+  if ((t.diskon && t.diskon.rp) || adaPromo) e.baris('Subtotal', angkaRp(t.subtotal));
+  (t.promo || []).forEach(x => e.baris('Promo ' + x.nama, '-' + angkaRp(x.rp)));
+  if (t.diskon && t.diskon.rp) e.baris('Diskon' + (t.diskon.jenis === 'PERSEN' ? ' ' + t.diskon.nilai + '%' : ''), '-' + angkaRp(t.diskon.rp));
   e.tebal(1).baris('TOTAL', angkaRp(t.total)).tebal(0);
   e.baris(namaMetode(t.metode), angkaRp(t.dibayar));
   if (t.metode === 'TUNAI') e.baris('Kembali', angkaRp(t.kembali));
