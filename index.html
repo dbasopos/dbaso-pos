@@ -269,7 +269,7 @@
 
 <script>
 'use strict';
-const VERSI_APP = '1.9.1 (6 Des 2026)';
+const VERSI_APP = '1.10 (6 Des 2026)';
 // =====================================================================
 // PENYIMPANAN DI TABLET (IndexedDB, kunci -> nilai)
 // =====================================================================
@@ -553,7 +553,8 @@ function stokSisa() {
     (it.opsi || []).forEach(o => (o.potong || []).forEach(b => { s[b.kode] = (s[b.kode] || 0) - b.jumlah * it.jumlah; }));
   }));
   S.antrian.kasKeluar.forEach(k => { if (k.jenis === 'BELI') s[k.kodeBarang] = (s[k.kodeBarang] || 0) + Number(k.jumlah); });
-  (S.antrian.masak || []).forEach(m => { s[m.kodeBahan] = (s[m.kodeBahan] || 0) - m.jumlahBahan; s[m.kodeHasil] = (s[m.kodeHasil] || 0) + m.jumlahHasil; });
+  (S.antrian.masak || []).forEach(m => { s[m.kodeBahan] = (s[m.kodeBahan] || 0) - m.jumlahBahan; s[m.kodeHasil] = (s[m.kodeHasil] || 0) + m.jumlahHasil;
+    (m.bahanLain || []).forEach(x => { s[x.kode] = (s[x.kode] || 0) - x.jumlah; }); });
   return s;
 }
 function pakaiKeranjang(kecuali) {   // barang terpakai oleh keranjang aktif
@@ -1415,7 +1416,7 @@ function dialogMasak() {
   if (!S.shift) { tumpuk('Buka kasir dulu.'); return; }
   const resep = M().masak || [];
   if (!resep.length) { tumpuk('Belum ada resep masak untuk cabang ini (diatur admin di Hub).'); return; }
-  let r = resep[0], hasilDiubah = false;
+  let r = resep[0], hasilDiubah = false, lainDiubah = {};
   const angkaIn = v => Number(String(v || '').replace(/\./g, '').replace(',', '.'));
   const gambar = () => {
     const hariIni = waktu().slice(0, 10);
@@ -1424,33 +1425,48 @@ function dialogMasak() {
       '<label class="lbl" for="msBahan">' + esc(r.bahan.nama) + ' yang dimasak (' + esc(r.bahan.satuan) + ')</label>' +
       (r.pilihan.length ? '<div class="pilih" style="margin-bottom:6px;">' + r.pilihan.map(v => '<button data-v="' + v + '">' + angka(v) + ' ' + esc(r.bahan.satuan) + '</button>').join('') + '</div>' : '') +
       '<input id="msBahan" inputmode="decimal" class="angkaBesar">' +
+      (r.bahanLain || []).map((x, i) => '<label class="lbl" for="msL' + i + '">+ ' + esc(x.nama) + ' (' + esc(x.satuan) + ')</label><input id="msL' + i + '" data-i="' + i + '" inputmode="decimal" class="angkaBesar msLain">').join('') +
       '<label class="lbl" for="msHasil">Hasil ' + esc(r.hasil.nama) + ' (' + esc(r.hasil.satuan) + ')</label><input id="msHasil" inputmode="decimal" class="angkaBesar">' +
-      '<div class="hint" id="msInfo" style="margin-top:4px;">Hasil terisi otomatis dari standar (' + (function () { const c = r.pilihan.length ? Math.max.apply(null, r.pilihan) : 1000;
-        return angka(c) + ' ' + esc(r.bahan.satuan) + ' ' + esc(r.bahan.nama) + ' = ' + angka(Math.round(c * r.rasio)) + ' ' + esc(r.hasil.satuan) + ' ' + esc(r.hasil.nama); })() + '). Kalau ditimbang, ganti dengan berat sebenarnya.</div>' +
+      '<div class="hint" id="msInfo" style="margin-top:4px;">' + ((r.bahanLain || []).length ? 'Bahan lain & hasil' : 'Hasil') + ' terisi otomatis dari standar (' + (function () { const c = r.patokan || (r.pilihan.length ? Math.max.apply(null, r.pilihan) : 1000);
+        return angka(c) + ' ' + esc(r.bahan.satuan) + ' ' + esc(r.bahan.nama) + (r.bahanLain || []).map(x => ' + ' + angka(Math.round(c * x.per * 100) / 100) + ' ' + esc(x.satuan) + ' ' + esc(x.nama)).join('') +
+          ' = ' + angka(Math.round(c * r.rasio)) + ' ' + esc(r.hasil.satuan) + ' ' + esc(r.hasil.nama); })() + '). Kalau yang dipakai / hasil ditimbang beda, ganti angkanya.</div>' +
       '<div class="err" id="msErr"></div>' +
-      (tadi.length ? '<div class="hint" style="margin-top:10px;"><b>Masak hari ini:</b><br>' + tadi.map(m => esc(m.waktu.slice(11, 16) + ' · ' + angka(m.jumlahBahan) + ' ' + m.satuanBahan + ' → ' + angka(m.jumlahHasil) + ' ' + m.satuanHasil + ' · ' + m.namaKasir) +
+      (tadi.length ? '<div class="hint" style="margin-top:10px;"><b>Masak hari ini:</b><br>' + tadi.map(m => esc(m.waktu.slice(11, 16) + ' · ' + (m.namaResep ? m.namaResep + ': ' : '') + angka(m.jumlahBahan) + ' ' + m.satuanBahan +
+        (m.bahanLain || []).map(x => ' + ' + angka(x.jumlah) + ' ' + (x.satuan || '')).join('') + ' → ' + angka(m.jumlahHasil) + ' ' + m.satuanHasil + ' · ' + m.namaKasir) +
         ' ' + pillStatus(m.status, m.pesan)).join('<br>') + '</div>' : '');
     const b = $('msBahan'), h = $('msHasil');
-    b.oninput = () => { if (!hasilDiubah) { const v = angkaIn(b.value); h.value = v > 0 ? String(Math.round(v * r.rasio)) : ''; } };
+    b.oninput = () => {
+      const v = angkaIn(b.value);
+      if (!hasilDiubah) h.value = v > 0 ? String(Math.round(v * r.rasio)) : '';
+      (r.bahanLain || []).forEach((x, i) => { if (!lainDiubah[i]) $('msL' + i).value = v > 0 ? String(Math.round(v * x.per * 100) / 100).replace('.', ',') : ''; });   // (6 Des) bahan lain ikut perbandingan
+    };
     h.oninput = () => { hasilDiubah = h.value.trim() !== ''; };
+    document.querySelectorAll('#mIsi .msLain').forEach(el => { el.oninput = () => { lainDiubah[el.dataset.i] = el.value.trim() !== ''; }; });
   };
   modal('Masak', '', [{ t: 'Simpan', c: 'merah', f: async () => {
     const jb = angkaIn($('msBahan').value), jh = angkaIn($('msHasil').value), err = $('msErr');
     if (!(jb > 0)) { err.textContent = 'Isi jumlah ' + r.bahan.nama + ' yang dimasak.'; return; }
     if (!(jh > 0)) { err.textContent = 'Isi hasil ' + r.hasil.nama + '.'; return; }
+    const lain = [];
+    for (let i = 0; i < (r.bahanLain || []).length; i++) {
+      const x = r.bahanLain[i], v = angkaIn($('msL' + i).value);
+      if (!(v >= 0) || $('msL' + i).value.trim() === '') { err.textContent = 'Isi jumlah ' + x.nama + ' (isi 0 kalau tidak dipakai).'; return; }
+      if (v > 0) lain.push({ kode: x.kode, jumlah: v, nama: x.nama, satuan: x.satuan });
+    }
     const std = jb * r.rasio;
     if (Math.abs(jh - std) > std * 0.15 && !confirm('Hasil ' + angka(jh) + ' ' + r.hasil.satuan + ' beda jauh dari standar ' + angka(Math.round(std)) + '. Sudah benar?')) return;
     const m = { id: uuid(), no: nomorBaru('M'), idShift: S.shift.id, seg: S.shift.segmen ? S.shift.segmen.no : 1, idKasir: S.kasir.id, namaKasir: S.kasir.nama, waktu: waktu(),
-      kodeResep: r.kode, kodeBahan: r.bahan.kode, jumlahBahan: jb, kodeHasil: r.hasil.kode, jumlahHasil: jh };
+      kodeResep: r.kode, kodeBahan: r.bahan.kode, jumlahBahan: jb, kodeHasil: r.hasil.kode, jumlahHasil: jh, bahanLain: lain };
     S.antrian.masak.push(m);
     S.masakLokal.unshift(Object.assign({}, m, { namaResep: r.nama, satuanBahan: r.bahan.satuan, satuanHasil: r.hasil.satuan, status: 'BELUM' }));
     if (S.masakLokal.length > 300) S.masakLokal.length = 300;
     await Promise.all([simpanKe('antrian'), simpanKe('masakLokal')]);
-    tutupModal(); gambarSemua(); tumpuk(r.nama + ' dicatat: ' + angka(jb) + ' ' + r.bahan.satuan + ' ' + r.bahan.nama + ' → ' + angka(jh) + ' ' + r.hasil.satuan + ' ' + r.hasil.nama + '.'); sinkron();
+    tutupModal(); gambarSemua(); tumpuk(r.nama + ' dicatat: ' + angka(jb) + ' ' + r.bahan.satuan + ' ' + r.bahan.nama + lain.map(x => ' + ' + angka(x.jumlah) + ' ' + x.satuan + ' ' + x.nama).join('') +
+      ' → ' + angka(jh) + ' ' + r.hasil.satuan + ' ' + r.hasil.nama + '.'); sinkron();
   } }]);
   $('mIsi').onclick = e => {
-    const x = e.target.closest('button[data-r]'); if (x) { r = resep.find(y => y.kode === x.dataset.r) || r; hasilDiubah = false; gambar(); return; }
-    const v = e.target.closest('button[data-v]'); if (v) { $('msBahan').value = v.dataset.v; hasilDiubah = false; $('msBahan').oninput(); }
+    const x = e.target.closest('button[data-r]'); if (x) { r = resep.find(y => y.kode === x.dataset.r) || r; hasilDiubah = false; lainDiubah = {}; gambar(); return; }
+    const v = e.target.closest('button[data-v]'); if (v) { $('msBahan').value = v.dataset.v; hasilDiubah = false; lainDiubah = {}; $('msBahan').oninput(); }
   };
   gambar();
   setTimeout(() => { const b = $('msBahan'); if (b) b.focus(); }, 50);
@@ -1601,7 +1617,7 @@ function terpakaiSetelah(kode, w) {
     });
   });
   S.kasLokal.forEach(k => { if (k.idShift === S.shift.id && k.jenis === 'BELI' && k.kodeBarang === kode && k.waktu > w) n += Number(k.jumlah) || 0; });   // beli cabang juga mengubah stok
-  (S.masakLokal || []).forEach(m => { if (m.idShift === S.shift.id && m.waktu > w && m.status !== 'DITOLAK') { if (m.kodeBahan === kode) n += m.jumlahBahan; if (m.kodeHasil === kode) n += m.jumlahHasil; } });   // masak mengubah stok bahan & hasil
+  (S.masakLokal || []).forEach(m => { if (m.idShift === S.shift.id && m.waktu > w && m.status !== 'DITOLAK') { if (m.kodeBahan === kode) n += m.jumlahBahan; if (m.kodeHasil === kode) n += m.jumlahHasil; (m.bahanLain || []).forEach(x => { if (x.kode === kode) n += x.jumlah; }); } });   // masak mengubah stok bahan & hasil
   return n;
 }
 function statusStok() {   // { lengkap, kurang: [nama], ulang: [{nama, n}] }
