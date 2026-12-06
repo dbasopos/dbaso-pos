@@ -54,6 +54,9 @@
   #stSync.belum { background:#fde68a; color:#78350f; }
   #stSync.gagal { background:#fecaca; color:#7f1d1d; }
   .bar .isi { flex:1; }
+  #btnOmzet { font-size:14px; font-weight:700; border:1px solid rgba(255,255,255,.3); white-space:nowrap; display:flex; align-items:center; gap:6px; }
+  #btnOmzet small { font-weight:500; font-size:12px; opacity:.8; }
+  #btnOmzet .hp { display:none; }
   #btnPrinter { font-size:18px; border:1px solid rgba(255,255,255,.3); padding:6px 10px; }
   #btnPrinter.putus { background:#fecaca; color:#7f1d1d; } #btnPrinter.ok { background:rgba(22,163,74,.35); }
   #btnSimpanan { font-size:13.5px; font-weight:600; border:1px solid rgba(255,255,255,.3); white-space:nowrap; display:flex; align-items:center; gap:2px; }
@@ -147,6 +150,7 @@
   @media (max-width: 899px) {
     .bar .namaCab { max-width:30vw; }
     #btnSimpanan .tks { display:none; }
+    #btnOmzet small, #btnOmzet .tb { display:none; } #btnOmzet .hp { display:inline; } #btnOmzet { padding:6px 8px; font-size:13px; }
     #btnSimpanan .tksHp, #btnTutupKr { display:inline; }
     #btnTutupKr { display:block; }
     .badan { flex-direction:column; }
@@ -207,6 +211,7 @@
     <span class="namaCab" id="barCab"></span>
     <button id="stSync" title="Tekan untuk sync"></button>
     <span class="isi"></span>
+    <button id="btnOmzet" title="Total penjualan shift ini"></button>
     <button id="btnPrinter" title="Printer">🖨</button>
     <button id="btnSimpanan"><span class="tks">Keranjang Tersimpan</span><span class="tksHp">🗂</span><span class="badge" id="bdSimpanan">0</span></button>
     <button class="ikon" id="btnTitik" aria-label="Lainnya">⋮</button>
@@ -269,7 +274,7 @@
 
 <script>
 'use strict';
-const VERSI_APP = '1.10 (6 Des 2026)';
+const VERSI_APP = '1.11 (6 Des 2026)';
 // =====================================================================
 // PENYIMPANAN DI TABLET (IndexedDB, kunci -> nilai)
 // =====================================================================
@@ -590,6 +595,30 @@ function gambarSync() {
   const el = $('stSync'), n = belumTerkirim();
   el.className = S.gagalSync && n ? 'gagal' : n ? 'belum' : '';
   el.textContent = S.sedangSync ? '⟳ Sync...' : (n ? n + ' belum terkirim' : '✓ Terkirim semua') + (S.syncJam ? ' · sync ' + S.syncJam.slice(11, 16) : '');
+  gambarOmzet();
+}
+// (v1.11) total penjualan shift ini di kanan atas (sebelah printer). Transaksi dibatalkan admin tidak dihitung.
+const OMZET_SEMBUNYI = 'dbaso_omzet_sembunyi';
+function omzetSembunyi() { try { return localStorage.getItem(OMZET_SEMBUNYI) === '1'; } catch (e) { return false; } }
+function rpRingkas(n) { return n >= 1e6 ? (Math.round(n / 1e4) / 100).toString().replace('.', ',') + 'jt' : n >= 1e3 ? Math.round(n / 1e3) + 'rb' : String(n); }
+function gambarOmzet() {
+  const b = $('btnOmzet'); if (!b) return;
+  if (!S.shift) { b.style.display = 'none'; return; }
+  b.style.display = '';
+  const r = rekapShift(null), tot = r.trx.reduce((a, t) => a + t.total, 0);
+  b.innerHTML = omzetSembunyi() ? '💰 ••••' : '<span class="tb">💰 ' + rp(tot) + '</span><span class="hp">💰 ' + rpRingkas(tot) + '</span><small>' + r.trx.length + ' trx</small>';
+}
+function dialogOmzet() {
+  if (!S.shift) return;
+  const r = rekapShift(null), tot = r.trx.reduce((a, t) => a + t.total, 0), smb = omzetSembunyi();
+  const baris = Object.keys(r.per).sort((a, c) => r.per[c] - r.per[a]).map(m => '<tr><td>' + esc(namaMetode(m)) + ' (' + r.trx.filter(t => t.metode === m).length + ')</td><td class="r">' + rp(r.per[m]) + '</td></tr>').join('');
+  modal('Penjualan shift ini',
+    '<div class="hint">Dibuka ' + esc(String(S.shift.buka).slice(0, 16).replace('T', ' ')) + ' · hanya transaksi di tablet ini.</div>' +
+    '<table class="tbl" style="margin-top:8px;">' + (baris || '<tr><td colspan="2">Belum ada transaksi.</td></tr>') +
+    '<tr><td><b>Total (' + r.trx.length + ' transaksi)</b></td><td class="r"><b>' + rp(tot) + '</b></td></tr></table>' +
+    (r.batal.length ? '<div class="hint" style="margin-top:6px;color:var(--merah);">' + r.batal.length + ' transaksi dibatalkan admin tidak dihitung.</div>' : ''),
+    [{ t: smb ? 'Tampilkan angka di atas' : 'Sembunyikan angka di atas', c: 'ghost', f: () => { try { localStorage.setItem(OMZET_SEMBUNYI, smb ? '0' : '1'); } catch (e) {} tutupModal(); gambarOmzet(); } },
+     { t: 'Tutup', f: tutupModal }]);
 }
 function urutProduk(p, td) { const u = ((td.produk || {})[p.kategori] || []).indexOf(p.kode); return u < 0 ? 9999 : u; }
 function produkKategoriUrut(kat, td) {   // produk tampil di 1 kategori, sesuai urutan tersimpan
@@ -1269,6 +1298,7 @@ function dialogAturPrinter(p, baru) {
     } }]);
   $('mIsi').onclick = e => { const b = e.target.closest('button[data-l]'); if (!b) return; document.querySelectorAll('#mIsi button[data-l]').forEach(x => x.classList.toggle('on', x === b)); };
 }
+$('btnOmzet').onclick = dialogOmzet;
 $('btnPrinter').onclick = async () => {
   const putus = S.printer.filter(p => !prnTersambung(p));
   if (!putus.length) { dialogPrinter(); return; }
@@ -1712,7 +1742,7 @@ async function dialogTutup() {
       await simpanKe('antrian');
       await sinkron(true);
       const sel = setor - r2.seharusnya;
-      S.shift = null; S.stokDraft = null; await Promise.all([simpanKe('shift'), simpanKe('stokDraft')]);
+      S.shift = null; S.stokDraft = null; await Promise.all([simpanKe('shift'), simpanKe('stokDraft')]); gambarOmzet();
       sibuk(false); tutupModal();
       modal('Kasir ditutup', '<div class="angkaBesar">' + (sel === 0 ? '✓ Setoran pas' : (sel > 0 ? 'Lebih ' : 'Kurang ') + rp(Math.abs(sel))) + '</div>' +
         '<div class="hint" style="text-align:center; margin-top:8px;">Setoran ' + rp(setor) + ', seharusnya ' + rp(r2.seharusnya) + '.' + (S.antrian.shift.length ? ' Rekap terkirim saat ada internet.' : ' Rekap sudah terkirim ke Hub.') + '</div>',
