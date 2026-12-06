@@ -269,7 +269,7 @@
 
 <script>
 'use strict';
-const VERSI_APP = '1.9 (5 Des 2026)';
+const VERSI_APP = '1.9.1 (6 Des 2026)';
 // =====================================================================
 // PENYIMPANAN DI TABLET (IndexedDB, kunci -> nilai)
 // =====================================================================
@@ -1135,7 +1135,7 @@ function bytesNota(t, p) {
   t.item.forEach(it => {
     e.baris(it.jumlah + 'x ' + it.nama, it.promo ? 'GRATIS' : angkaRp(it.subtotal), '   ');
     if (it.opsi && it.opsi.length) e.sisip(ringkasOpsi(it.opsi), '   ');
-    if (it.catatan) e.sisip('* ' + it.catatan, '   ');
+    if (it.catatan) e.sisip('(' + it.catatan + ')', '   ');
     if (it.promo) e.sisip('Promo: ' + (it.namaPromo || it.promo), '   ');
   });
   e.garis();
@@ -1158,7 +1158,7 @@ function bytesTiket(t, p, items, judul) {
   items.forEach(it => {
     e.ukuran(0, 1).tebal(1); e.pecah(it.jumlah + 'x ' + it.nama, e.L).forEach(x => e.ln(x)); e.tebal(0).ukuran(0, 0);
     if (it.opsi && it.opsi.length) e.sisip(ringkasOpsi(it.opsi), '   ');
-    if (it.catatan) { e.teks('   ').balik(1).teks(' ' + it.catatan + ' ').balik(0).ln(''); }
+    if (it.catatan) { e.tebal(1); e.sisip('(' + it.catatan + ')', '   '); e.tebal(0); }   // (6 Des) Ro: jangan blok hitam, cukup dalam kurung (tebal)
   });
   return e.garis().akhir().bytes();
 }
