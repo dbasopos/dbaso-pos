@@ -259,6 +259,7 @@
     <button class="itm" data-m="kas">💸 Kas Keluar<small>Beli barang di cabang / biaya lain</small></button>
     <button class="itm" data-m="masak" id="mnMasak" style="display:none;">🍚 Masak<small>Catat masak di cabang (mis. beras jadi nasi)</small></button>
     <button class="itm" data-m="tutup">🔒 Rekap Kas &amp; Tutup Kasir</button>
+    <button class="itm" data-m="lapTutup">🧾 Cetak Ulang Laporan Tutup<small>Laporan tutup kasir terakhir</small></button>
     <button class="itm" data-m="tampilan">🎨 Atur Tampilan<small>Urutan kategori, urutan produk, sembunyikan produk</small></button>
     <button class="itm" data-m="printer">🖨 Pengaturan Printer<small>Struk pembeli & tiket dapur (Bluetooth)</small></button>
     <button class="itm" data-m="stok">📦 Hitung Stok Harian<small>Wajib sebelum tutup kasir</small></button>
@@ -274,7 +275,7 @@
 
 <script>
 'use strict';
-const VERSI_APP = '1.11 (6 Des 2026)';
+const VERSI_APP = '1.12 (7 Des 2026)';
 // =====================================================================
 // PENYIMPANAN DI TABLET (IndexedDB, kunci -> nilai)
 // =====================================================================
@@ -1387,6 +1388,7 @@ function menuAksi(m) {
   else if (m === 'kas') dialogKas();
   else if (m === 'masak') dialogMasak();
   else if (m === 'tutup') dialogTutup();
+  else if (m === 'lapTutup') dialogLapTutup();
   else if (m === 'tampilan') dialogTampilan();
   else if (m === 'printer') dialogPrinter();
   else if (m === 'serah') dialogSerah();
@@ -1585,7 +1587,7 @@ function dialogSerah() {
         if (baru.id === S.kasir.id) { $('pinBaruErr').textContent = 'Itu PIN kasir yang sama. Kasir baru yang memasukkan PIN-nya.'; $('inPinBaru').value = ''; return; }
         sibuk(true, 'Menyimpan serah terima...');
         const it = itemSerah(rekapShift(S.shift.segmen.no), dihitung, 'SERAH', baru);
-        S.antrian.serahTerima.push(it);
+        S.antrian.serahTerima.push(it); catatSegLalu(it);
         S.shift.segmen = { no: S.shift.segmen.no + 1, idKasir: baru.id, nama: baru.nama, mulai: it.selesai, uangAwal: dihitung };
         S.kasir = { id: baru.id, nama: baru.nama };
         await Promise.all([simpanKe('antrian'), simpanKe('shift')]);
@@ -1615,7 +1617,7 @@ function dialogAmbilAlih(baru, iz) {
       sibuk(true, 'Menyimpan...');
       const it = itemSerah(rekapShift(lama.no), dihitung, 'AMBIL_ALIH', baru);
       it.idIzin = iz.id;
-      S.antrian.serahTerima.push(it);
+      S.antrian.serahTerima.push(it); catatSegLalu(it);
       S.shift.segmen = { no: lama.no + 1, idKasir: baru.id, nama: baru.nama, mulai: it.selesai, uangAwal: dihitung };
       S.master.ambilAlih = null;
       await Promise.all([simpanKe('antrian'), simpanKe('shift'), simpanKe('master')]);
@@ -1742,13 +1744,107 @@ async function dialogTutup() {
       await simpanKe('antrian');
       await sinkron(true);
       const sel = setor - r2.seharusnya;
+      const lap = dataLapTutup(setor, $('inCatTutup').value.trim());
+      try { localStorage.setItem(LAP_TUTUP, JSON.stringify(lap)); } catch (e) {}
       S.shift = null; S.stokDraft = null; await Promise.all([simpanKe('shift'), simpanKe('stokDraft')]); gambarOmzet();
       sibuk(false); tutupModal();
       modal('Kasir ditutup', '<div class="angkaBesar">' + (sel === 0 ? '✓ Setoran pas' : (sel > 0 ? 'Lebih ' : 'Kurang ') + rp(Math.abs(sel))) + '</div>' +
-        '<div class="hint" style="text-align:center; margin-top:8px;">Setoran ' + rp(setor) + ', seharusnya ' + rp(r2.seharusnya) + '.' + (S.antrian.shift.length ? ' Rekap terkirim saat ada internet.' : ' Rekap sudah terkirim ke Hub.') + '</div>',
-        [{ t: 'Selesai', f: () => { tutupModal(); bukaPin('Kasir sudah ditutup.'); } }], () => bukaPin('Kasir sudah ditutup.'));
+        '<div class="hint" style="text-align:center; margin-top:8px;">Setoran ' + rp(setor) + ', seharusnya ' + rp(r2.seharusnya) + '.' + (S.antrian.shift.length ? ' Rekap terkirim saat ada internet.' : ' Rekap sudah terkirim ke Hub.') + '</div>' +
+        '<div id="cetakInfo" class="hint" style="text-align:center; margin-top:8px;">Mencetak laporan tutup kasir...</div>',
+        [{ t: 'Cetak ulang laporan', c: 'ghost', f: () => cetakLapTutup(lap) }, { t: 'Selesai', f: () => { tutupModal(); bukaPin('Kasir sudah ditutup.'); } }], () => bukaPin('Kasir sudah ditutup.'));
+      cetakLapTutup(lap);
     } }]);
   pasangSelisih($('inSetor'), $('selisih'), r.seharusnya);
+}
+// ---------- (7 Des) LAPORAN TUTUP KASIR: tercetak otomatis setelah tutup kasir (1 lembar di printer struk) ----------
+// Isi: penjualan (kotor, promo, diskon, bersih, jumlah trx, dibatalkan), pendapatan per metode bayar (yang ada isinya saja),
+// per kasir, rincian kas keluar, uang tunai di laci (modal + tunai - kas keluar = seharusnya vs setoran).
+// Hanya transaksi tablet ini. Laporan terakhir disimpan di tablet (localStorage 'dbaso_lap_tutup') untuk cetak ulang.
+const LAP_TUTUP = 'dbaso_lap_tutup';
+function catatSegLalu(it) {
+  S.shift.segLalu = S.shift.segLalu || [];
+  S.shift.segLalu.push({ no: it.no, nama: it.namaKasir, mulai: it.mulai, selesai: it.selesai, dihitung: it.dihitung,
+    seharusnya: it.uangAwal + it.tunai - it.kasKeluar });
+}
+function dataLapTutup(setor, catatan) {
+  const sh = S.shift, all = rekapShift(null), tutup = waktu();
+  const bersih = all.trx.reduce((a, t) => a + t.total, 0);
+  const promo = all.trx.reduce((a, t) => a + (t.promo || []).reduce((b, x) => b + (Number(x.rp) || 0), 0), 0);
+  const diskon = all.trx.reduce((a, t) => a + ((t.diskon && Number(t.diskon.rp)) || 0), 0);
+  // metode: urut seperti di Hub, yang Rp 0 / tanpa transaksi tidak dicetak
+  const urut = M().metode.map(m => m.kode);
+  Object.keys(all.per).forEach(k => { if (urut.indexOf(k) < 0) urut.push(k); });
+  const metode = urut.filter(k => all.trx.some(t => t.metode === k)).map(k => ({ nama: namaMetode(k), n: all.trx.filter(t => t.metode === k).length, rp: all.per[k] || 0 }));
+  // per kasir (bagian/segmen)
+  const segLalu = sh.segLalu || [], seg = segLalu.map(x => ({ no: x.no, nama: x.nama, mulai: x.mulai, selesai: x.selesai }));
+  seg.push({ no: sh.segmen.no, nama: sh.segmen.nama, mulai: sh.segmen.mulai, selesai: tutup });
+  all.trx.forEach(t => { const no = t.seg || 1; if (!seg.some(x => x.no === no)) seg.push({ no: no, nama: t.namaKasir, mulai: '', selesai: '' }); });
+  seg.sort((a, b) => a.no - b.no);
+  const kasir = seg.map(x => { const tr = all.trx.filter(t => (t.seg || 1) === x.no); return { nama: x.nama, jam: x.mulai ? x.mulai.slice(11, 16) + '-' + x.selesai.slice(11, 16) : '', n: tr.length, rp: tr.reduce((a, t) => a + t.total, 0) }; });
+  const kas = S.kasLokal.filter(k => k.idShift === sh.id).slice().sort((a, b) => a.waktu < b.waktu ? -1 : 1).map(k => ({
+    jam: k.waktu.slice(11, 16), kasir: k.namaKasir, jenis: k.jenis, total: k.total,
+    nama: k.jenis === 'BELI' ? k.namaBarang + ' ' + angka(k.jumlah) + ' ' + k.satuan : k.keterangan, ket: k.jenis === 'BELI' ? k.keterangan : '' }));
+  const seharusnya = sh.modal + all.tunai - all.kas;
+  return { cabang: S.sesi.cabang.nama, perangkat: S.sesi.kodePerangkat, buka: sh.buka, tutup: tutup, ditutup: S.kasir.nama,
+    kotor: bersih + promo + diskon, promo: promo, diskon: diskon, bersih: bersih, jumlah: all.trx.length,
+    batal: { n: all.batal.length, rp: all.batal.reduce((a, t) => a + t.total, 0) }, metode: metode, kasir: kasir, kas: kas,
+    modal: sh.modal, tunai: all.tunai, kasTotal: all.kas, seharusnya: seharusnya, setor: setor, selisih: setor - seharusnya,
+    serah: segLalu.filter(x => x.dihitung !== x.seharusnya).map(x => ({ nama: x.nama, sel: x.dihitung - x.seharusnya })), catatan: catatan || '' };
+}
+function bytesLapTutup(d, p) {
+  const e = Esc(p.lebar), G = () => e.ln('='.repeat(e.L));
+  const selTeks = v => v === 0 ? 'PAS' : (v > 0 ? 'LEBIH ' : 'KURANG ') + angkaRp(Math.abs(v));
+  const st = M().struk || {};
+  e.tengah(1).ukuran(1, 1).ln((st.kepala && st.kepala[0]) || 'DBASO ETAM').ukuran(0, 0).ln(d.cabang).tebal(1).ln('LAPORAN TUTUP KASIR').tebal(0).tengah(0).garis();
+  e.ln('Tanggal : ' + d.buka.slice(8, 10) + '/' + d.buka.slice(5, 7) + '/' + d.buka.slice(0, 4));
+  e.ln('Buka    : ' + d.buka.slice(11, 16) + (d.tutup.slice(0, 10) !== d.buka.slice(0, 10) ? ' (' + d.buka.slice(8, 10) + '/' + d.buka.slice(5, 7) + ')' : '') + '  Tutup : ' + d.tutup.slice(11, 16));
+  e.ln('Tablet  : ' + d.perangkat).ln('Ditutup : ' + d.ditutup); G();
+  e.tengah(1).ln('PENJUALAN').tengah(0).garis();
+  e.baris('Penjualan kotor', angkaRp(d.kotor));
+  if (d.promo) e.baris('Promo', '-' + angkaRp(d.promo));
+  if (d.diskon) e.baris('Diskon', '-' + angkaRp(d.diskon));
+  e.tebal(1).baris('PENJUALAN BERSIH', angkaRp(d.bersih)).tebal(0);
+  e.baris('Jumlah transaksi', String(d.jumlah));
+  if (d.batal.n) e.baris('Dibatalkan admin (' + d.batal.n + ')', angkaRp(d.batal.rp));
+  G(); e.tengah(1).ln('PENDAPATAN PER METODE').tengah(0).garis();
+  if (!d.metode.length) e.ln('Belum ada penjualan.');
+  d.metode.forEach(m => e.baris(m.nama + ' (' + m.n + ')', angkaRp(m.rp)));
+  e.garis().tebal(1).baris('TOTAL (' + d.jumlah + ')', angkaRp(d.bersih)).tebal(0);
+  if (d.kasir.length > 1) { G(); e.ln('Per kasir:'); d.kasir.forEach(k => e.baris(' ' + k.nama + (k.jam ? ' ' + k.jam : '') + ' (' + k.n + ')', angkaRp(k.rp))); }
+  G(); e.tengah(1).ln('PENGELUARAN (KAS KELUAR)').tengah(0).garis();
+  if (!d.kas.length) e.ln('Tidak ada pengeluaran.');
+  d.kas.forEach(k => { e.baris(k.jam + ' ' + k.nama, angkaRp(k.total)); e.sisip(k.kasir + ' - ' + (k.jenis === 'BELI' ? 'beli barang' : 'biaya lain') + (k.ket ? ': ' + k.ket : ''), '      '); });
+  e.garis().tebal(1).baris('TOTAL PENGELUARAN', angkaRp(d.kasTotal)).tebal(0);
+  G(); e.tengah(1).ln('UANG TUNAI DI LACI').tengah(0).garis();
+  e.baris('Modal awal', angkaRp(d.modal)).baris('+ Penjualan tunai', angkaRp(d.tunai)).baris('- Pengeluaran', angkaRp(d.kasTotal));
+  e.baris('Seharusnya', angkaRp(d.seharusnya)).baris('Setoran dihitung', angkaRp(d.setor));
+  d.serah.forEach(x => e.baris(' serah terima ' + x.nama, selTeks(x.sel)));
+  e.tebal(1).baris('SELISIH', selTeks(d.selisih)).tebal(0);
+  G();
+  if (d.catatan) e.sisip('Catatan: ' + d.catatan, '');
+  e.tengah(1).ln('dicetak ' + tglStruk(waktu())).tengah(0);
+  return e.akhir().bytes();
+}
+async function cetakLapTutup(d) {
+  const el = () => $('cetakInfo');
+  const p = S.printer.find(x => x.nota) || S.printer[0];
+  if (!p) { if (el()) el().textContent = 'Laporan tidak tercetak: belum ada printer (atur di ☰ › Pengaturan Printer, lalu ☰ › Cetak Ulang Laporan Tutup).'; return false; }
+  if (el()) el().textContent = 'Mencetak laporan tutup kasir...';
+  try { await kirimPrinter(p, bytesLapTutup(d, p)); gambarPrinter(); if (el()) el().textContent = '✓ Laporan tutup kasir tercetak'; return true; }
+  catch (er) {
+    gambarPrinter();
+    const m = er.message === 'perlu dipilih ulang' ? 'printer belum tersambung' : er.message;
+    if (el()) el().innerHTML = '<span style="color:var(--merah); font-weight:700;">⚠ Laporan gagal dicetak (' + esc(m) + ').</span><br>Tekan 🖨 untuk menyambungkan, lalu Cetak ulang laporan.';
+    return false;
+  }
+}
+function dialogLapTutup() {
+  let d = null; try { d = JSON.parse(localStorage.getItem(LAP_TUTUP) || 'null'); } catch (e) {}
+  if (!d) { modal('Cetak ulang laporan tutup', '<div class="kosongInfo">Belum ada laporan tutup kasir di tablet ini.</div>', [{ t: 'Tutup', f: tutupModal }]); return; }
+  modal('Cetak ulang laporan tutup', '<div>Laporan terakhir: <b>' + esc(tglStruk(d.buka)) + ' - ' + esc(d.tutup.slice(11, 16)) + '</b>, ditutup ' + esc(d.ditutup) + '.</div>' +
+    '<div class="hint" style="margin-top:6px;">Penjualan bersih ' + rp(d.bersih) + ' (' + d.jumlah + ' transaksi), pengeluaran ' + rp(d.kasTotal) + ', setoran ' + rp(d.setor) + '.</div>' +
+    '<div id="cetakInfo" class="hint" style="margin-top:8px;"></div>',
+    [{ t: 'Tutup', c: 'ghost', f: tutupModal }, { t: 'Cetak', f: () => cetakLapTutup(d) }]);
 }
 // ---------- atur tampilan (per cabang, disimpan ke server) ----------
 function dialogTampilan() {
