@@ -275,7 +275,7 @@
 
 <script>
 'use strict';
-const VERSI_APP = '1.12 (7 Des 2026)';
+const VERSI_APP = '1.13 (7 Des 2026)';
 // =====================================================================
 // PENYIMPANAN DI TABLET (IndexedDB, kunci -> nilai)
 // =====================================================================
@@ -1103,6 +1103,8 @@ async function sambungPrinter(p, pilih) {
   if (!dev) {
     if (!pilih) throw new Error('perlu dipilih ulang');
     dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: PRN_LAYANAN });
+    const dobel = S.printer.find(q => q !== p && q.id !== p.id && q.devId && q.devId === dev.id);   // (v1.13) 1 printer fisik tidak boleh dipakai 2 pengaturan
+    if (dobel) throw new Error('Printer Bluetooth ini sudah dipakai untuk "' + dobel.nama + '". Pilih printer yang satunya (nyalakan printer itu dulu).');
     p.devId = dev.id; if (!p.nama || p.nama === 'Printer') p.nama = dev.name || 'Printer'; await simpanKe('printer');
   }
   prnPasangDev(p, dev);
@@ -1111,16 +1113,37 @@ async function sambungPrinter(p, pilih) {
   gambarPrinter();
 }
 async function autoSambungPrinter() { for (const p of S.printer) if (!prnTersambung(p)) { try { await sambungPrinter(p, false); } catch (e) { /* tunggu kasir tekan 🖨 */ } } gambarPrinter(); }
-// kirim byte ke 1 printer (berurutan per printer, potongan 100 byte)
+// kirim byte ke 1 printer (berurutan per printer).
+// (7 Des, v1.13) "GATT operation failed for unknown reason": sering karena potongan 100 byte lebih besar dari batas
+// sambungan Bluetooth (MTU) atau sambungan basi setelah tablet lama diam. Sekarang: kalau gagal -> potongan diperkecil
+// jadi 20 byte (diingat selama aplikasi terbuka), tunggu, sambung ulang, lanjut dari potongan yang gagal (maks 4x coba).
+const tunggu = ms => new Promise(r => setTimeout(r, ms));
 function kirimPrinter(p, data) {
   PRN[p.id] = PRN[p.id] || { antre: Promise.resolve() };
   const job = PRN[p.id].antre.then(async () => {
     if (!prnTersambung(p)) await sambungPrinter(p, false);
-    const x = PRN[p.id];
-    for (let i = 0; i < data.length; i += 100) {
-      const pot = data.slice(i, i + 100);
-      if (x.nr) await x.ch.writeValueWithoutResponse(pot); else await x.ch.writeValueWithResponse(pot);
-      await new Promise(r => setTimeout(r, 25));
+    let i = 0, coba = 0;
+    while (i < data.length) {
+      const x = PRN[p.id], uk = x.uk || 100;
+      const pot = data.slice(i, i + uk);
+      try {
+        if (!x.ch) throw new Error('sambungan putus');
+        if (x.nr) await x.ch.writeValueWithoutResponse(pot); else await x.ch.writeValueWithResponse(pot);
+        i += pot.length; coba = 0;
+        await tunggu(uk < 100 ? 30 : 25);
+      } catch (e) {
+        if (e && e.message === 'perlu dipilih ulang') throw e;
+        if (++coba > 4) throw e;
+        x.uk = 20;                               // potongan kecil: aman untuk semua printer
+        x.gagalTerakhir = String(e && e.message || e);
+        await tunggu(250 * coba);
+        if (coba >= 2 || !prnTersambung(p)) {    // sambung ulang dari awal
+          try { if (x.dev && x.dev.gatt && x.dev.gatt.connected) x.dev.gatt.disconnect(); } catch (e2) {}
+          x.ch = null;
+          await tunggu(400);
+          await sambungPrinter(p, false);
+        }
+      }
     }
   });
   PRN[p.id].antre = job.catch(() => {});
