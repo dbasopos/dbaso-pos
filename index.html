@@ -1117,7 +1117,9 @@ async function autoSambungPrinter() { for (const p of S.printer) if (!prnTersamb
 // (7 Des, v1.13) "GATT operation failed for unknown reason": sering karena potongan 100 byte lebih besar dari batas
 // sambungan Bluetooth (MTU) atau sambungan basi setelah tablet lama diam. Sekarang: kalau gagal -> potongan diperkecil
 // jadi 20 byte (diingat selama aplikasi terbuka), tunggu, sambung ulang, lanjut dari potongan yang gagal (maks 4x coba).
+// Ro 7 Des: tes & struk berhasil, laporan closing (panjang) gagal -> penampung printer penuh -> data panjang dikirim pelan dari awal.
 const tunggu = ms => new Promise(r => setTimeout(r, ms));
+const PRN_CEPAT_BYTE = 400, PRN_JEDA_PER_100 = 200;   // 400 byte pertama cepat, sesudahnya 200 ms per 100 byte
 function kirimPrinter(p, data) {
   PRN[p.id] = PRN[p.id] || { antre: Promise.resolve() };
   const job = PRN[p.id].antre.then(async () => {
@@ -1130,7 +1132,9 @@ function kirimPrinter(p, data) {
         if (!x.ch) throw new Error('sambungan putus');
         if (x.nr) await x.ch.writeValueWithoutResponse(pot); else await x.ch.writeValueWithResponse(pot);
         i += pot.length; coba = 0;
-        await tunggu(uk < 100 ? 30 : 25);
+        // (v1.13) data panjang (laporan tutup) dikirim pelan setelah 400 byte pertama: ~500 byte/detik = kira-kira
+        // secepat printer 58 mm mencetak, jadi penampung printer tidak penuh. Struk pendek tetap cepat.
+        await tunggu(i > PRN_CEPAT_BYTE ? Math.max(30, Math.round(PRN_JEDA_PER_100 * pot.length / 100)) : (uk < 100 ? 30 : 25));
       } catch (e) {
         if (e && e.message === 'perlu dipilih ulang') throw e;
         if (++coba > 4) throw e;
