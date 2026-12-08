@@ -275,7 +275,7 @@
 
 <script>
 'use strict';
-const VERSI_APP = '1.13 (7 Des 2026)';
+const VERSI_APP = '1.14 (8 Des 2026)';
 // =====================================================================
 // PENYIMPANAN DI TABLET (IndexedDB, kunci -> nilai)
 // =====================================================================
@@ -609,14 +609,12 @@ function gambarOmzet() {
   const r = rekapShift(null), tot = r.trx.reduce((a, t) => a + t.total, 0);
   b.innerHTML = omzetSembunyi() ? '💰 ••••' : '<span class="tb">💰 ' + rp(tot) + '</span><span class="hp">💰 ' + rpRingkas(tot) + '</span><small>' + r.trx.length + ' trx</small>';
 }
-function dialogOmzet() {
+function dialogOmzet() {   // (v1.14, Ro 8 Des) hanya total shift, tanpa rincian per metode (hitung buta saat tutup kasir)
   if (!S.shift) return;
   const r = rekapShift(null), tot = r.trx.reduce((a, t) => a + t.total, 0), smb = omzetSembunyi();
-  const baris = Object.keys(r.per).sort((a, c) => r.per[c] - r.per[a]).map(m => '<tr><td>' + esc(namaMetode(m)) + ' (' + r.trx.filter(t => t.metode === m).length + ')</td><td class="r">' + rp(r.per[m]) + '</td></tr>').join('');
   modal('Penjualan shift ini',
     '<div class="hint">Dibuka ' + esc(String(S.shift.buka).slice(0, 16).replace('T', ' ')) + ' · hanya transaksi di tablet ini.</div>' +
-    '<table class="tbl" style="margin-top:8px;">' + (baris || '<tr><td colspan="2">Belum ada transaksi.</td></tr>') +
-    '<tr><td><b>Total (' + r.trx.length + ' transaksi)</b></td><td class="r"><b>' + rp(tot) + '</b></td></tr></table>' +
+    '<div class="angkaBesar" style="margin-top:10px;">' + rp(tot) + '</div><div class="hint" style="text-align:center;">' + r.trx.length + ' transaksi</div>' +
     (r.batal.length ? '<div class="hint" style="margin-top:6px;color:var(--merah);">' + r.batal.length + ' transaksi dibatalkan admin tidak dihitung.</div>' : ''),
     [{ t: smb ? 'Tampilkan angka di atas' : 'Sembunyikan angka di atas', c: 'ghost', f: () => { try { localStorage.setItem(OMZET_SEMBUNYI, smb ? '0' : '1'); } catch (e) {} tutupModal(); gambarOmzet(); } },
      { t: 'Tutup', f: tutupModal }]);
@@ -1550,22 +1548,16 @@ function rekapShift(seg) {
   const awal = seg == null ? S.shift.modal : S.shift.segmen.uangAwal;
   return { trx: trx, per: per, tunai: tunai, nonTunai: nonTunai, kas: kas, uangAwal: awal, seharusnya: awal + tunai - kas, batal: batal };
 }
+// (v1.14, Ro 8 Des) HITUNG BUTA: sebelum uang dihitung & disimpan, kasir tidak melihat angka sistem (seharusnya / per metode).
 function htmlRekapSeg(r, judulAwal) {
-  return '<table class="tbl"><tr><td>' + judulAwal + '</td><td class="r">' + rp(r.uangAwal) + '</td></tr>' +
-    '<tr><td>+ Penjualan tunai</td><td class="r">' + rp(r.tunai) + '</td></tr>' +
-    '<tr><td>− Kas keluar</td><td class="r">' + rp(r.kas) + '</td></tr>' +
-    '<tr><td><b>Uang tunai seharusnya di laci</b></td><td class="r"><b>' + rp(r.seharusnya) + '</b></td></tr></table>' +
-    '<div class="hint" style="margin-top:6px;">' + r.trx.length + ' transaksi. Non-tunai ' + rp(r.nonTunai) + ' (tidak masuk laci).' +
-      (r.batal.length ? ' <b style="color:var(--merah);">' + r.batal.length + ' transaksi dibatalkan admin tidak dihitung.</b>' : '') + '</div>';
+  return '<div class="hint" style="margin-top:6px;">' + r.trx.length + ' transaksi' + (r.kas ? ', ada kas keluar' : '') + '.' +
+    (r.batal.length ? ' <b style="color:var(--merah);">' + r.batal.length + ' transaksi dibatalkan admin tidak dihitung.</b>' : '') +
+    '<br>Hitung uangnya dengan teliti. Selisih baru terlihat setelah disimpan.</div>';
 }
-function pasangSelisih(inp, el, seharusnya) {
-  pasangRupiah(inp);
-  inp.addEventListener('input', () => {
-    const s = nilaiRupiah(inp) - seharusnya;
-    el.textContent = inp.value === '' ? '' : s === 0 ? '✓ Pas' : (s > 0 ? 'Lebih ' : 'Kurang ') + rp(Math.abs(s));
-    el.style.color = s === 0 ? 'var(--hijau)' : 'var(--merah)';
-  });
-}
+function pasangSelisih(inp) { pasangRupiah(inp); }
+function teksSelisih(v) { return v === 0 ? '✓ Pas' : (v > 0 ? 'Lebih ' : 'Kurang ') + rp(Math.abs(v)); }
+// metode non-tunai yang wajib dihitung saat tutup kasir (diatur per cabang di Hub, ikut Sync)
+function metodeHitung() { return (M().hitungMetode || []).filter(k => k !== 'TUNAI').map(k => ({ kode: k, nama: namaMetode(k) })); }
 function cekBelumSelesai(judul) {
   if (!S.kr.item.length && !S.simpanan.length) return false;
   modal(judul, '<div style="white-space:pre-line;">Masih ada transaksi yang belum selesai:\n' +
@@ -1749,13 +1741,18 @@ async function dialogTutup() {
   const r = rekapShift(S.shift.segmen.no), rAll = rekapShift(null);
   modal('Rekap kas & tutup kasir', '<div>Kasir: <b>' + esc(S.kasir.nama) + '</b> sejak ' + esc(S.shift.segmen.mulai.slice(11, 16)) + '</div>' +
     htmlRekapSeg(r, S.shift.segmen.no === 1 ? 'Modal awal' : 'Uang awal (dari serah terima)') +
-    (S.shift.segmen.no > 1 ? '<div class="hint">Seluruh hari: ' + rAll.trx.length + ' transaksi, tunai ' + rp(rAll.tunai) + ', non-tunai ' + rp(rAll.nonTunai) + '.</div>' : '') +
+    (S.shift.segmen.no > 1 ? '<div class="hint">Seluruh hari: ' + rAll.trx.length + ' transaksi.</div>' : '') +
     (daftarHitung().length ? '<div class="hint" style="color:var(--hijau); margin-top:6px;">✓ Hitung stok harian lengkap (' + daftarHitung().length + ' barang)</div>' : '') +
     '<label class="lbl" for="inSetor">Uang tunai dihitung (setoran)</label><input id="inSetor" inputmode="numeric" class="angkaBesar">' +
+    metodeHitung().map((m, i) => '<label class="lbl" for="inHM' + i + '">Total ' + esc(m.nama) + ' sejak buka kasir jam ' + esc(String(S.shift.buka).slice(11, 16)) + ' (lihat aplikasi / struk mesin)</label>' +
+      '<input id="inHM' + i + '" class="inHM angkaBesar" data-k="' + esc(m.kode) + '" inputmode="numeric">').join('') +
     '<div class="angkaBesar" id="selisih" style="font-size:18px; margin-top:8px;"></div>' +
     '<label class="lbl" for="inCatTutup">Catatan (opsional)</label><input id="inCatTutup" maxlength="200"><div class="err" id="ttpErr"></div>',
     [{ t: 'Batal', c: 'ghost', f: tutupModal }, { t: 'Tutup kasir', c: 'merah', id: 'btnTutupKasir', f: async () => {
       if ($('inSetor').value === '') { $('ttpErr').textContent = 'Isi uang tunai yang dihitung.'; return; }
+      const kosongHM = Array.from(document.querySelectorAll('.inHM')).filter(x => x.value === '');
+      if (kosongHM.length) { $('ttpErr').textContent = 'Isi juga total ' + kosongHM.map(x => namaMetode(x.dataset.k)).join(', ') + ' (isi 0 kalau tidak ada).'; return; }
+      const isiHM = Array.from(document.querySelectorAll('.inHM')).map(x => ({ kode: x.dataset.k, diisi: nilaiRupiah(x) }));
       sibuk(true, 'Mengirim data & menutup kasir...');
       await sinkron(true);
       if (belumTerkirim()) { sibuk(false);
@@ -1765,23 +1762,33 @@ async function dialogTutup() {
       const r2 = rekapShift(S.shift.segmen.no), all = rekapShift(null), setor = nilaiRupiah($('inSetor'));
       const d = draftStok();
       const stok = daftarHitung().map(b => { const x = d.item[b.kode]; return { kode: b.kode, fisik: jumlahKotak(x.kotak), kotak: x.kotak, waktu: x.waktu }; });
-      S.antrian.serahTerima.push(itemSerah(r2, setor, 'TUTUP', null));
+      // (v1.14) non-tunai dihitung: sistem = total metode itu seluruh shift di tablet ini. Selisih gabungan = tunai + non-tunai.
+      const hm = isiHM.map(x => ({ kode: x.kode, nama: namaMetode(x.kode), sistem: all.per[x.kode] || 0, diisi: x.diisi }));
+      const itTutup = itemSerah(r2, setor, 'TUTUP', null); itTutup.nonTunaiHitung = hm;
+      S.antrian.serahTerima.push(itTutup);
       S.antrian.shift.push({ id: S.shift.id, idKasir: S.shift.idKasir, idKasirTutup: S.kasir.id, namaKasirTutup: S.kasir.nama, buka: S.shift.buka, modal: S.shift.modal,
         tutup: waktu(), tunai: all.tunai, nonTunai: all.nonTunai, kasKeluar: all.kas, setoran: setor, jumlahTrx: all.trx.length, stok: stok, catatan: $('inCatTutup').value.trim() });
       await simpanKe('antrian');
       await sinkron(true);
-      const sel = setor - r2.seharusnya;
-      const lap = dataLapTutup(setor, $('inCatTutup').value.trim());
+      const selTunai = setor - r2.seharusnya, selNon = hm.reduce((a, x) => a + x.diisi - x.sistem, 0), sel = selTunai + selNon;
+      const lap = dataLapTutup(setor, $('inCatTutup').value.trim(), hm);
       try { localStorage.setItem(LAP_TUTUP, JSON.stringify(lap)); } catch (e) {}
       S.shift = null; S.stokDraft = null; await Promise.all([simpanKe('shift'), simpanKe('stokDraft')]); gambarOmzet();
       sibuk(false); tutupModal();
-      modal('Kasir ditutup', '<div class="angkaBesar">' + (sel === 0 ? '✓ Setoran pas' : (sel > 0 ? 'Lebih ' : 'Kurang ') + rp(Math.abs(sel))) + '</div>' +
-        '<div class="hint" style="text-align:center; margin-top:8px;">Setoran ' + rp(setor) + ', seharusnya ' + rp(r2.seharusnya) + '.' + (S.antrian.shift.length ? ' Rekap terkirim saat ada internet.' : ' Rekap sudah terkirim ke Hub.') + '</div>' +
+      const tblHM = !hm.length ? '' : '<table class="tbl" style="margin-top:10px;"><tr><td></td><td class="r"><b>Sistem</b></td><td class="r"><b>Dihitung</b></td><td class="r"><b>Selisih</b></td></tr>' +
+        '<tr><td>Tunai di laci</td><td class="r">' + rp(r2.seharusnya) + '</td><td class="r">' + rp(setor) + '</td><td class="r">' + (selTunai ? (selTunai > 0 ? '+' : '−') + rp(Math.abs(selTunai)) : '0') + '</td></tr>' +
+        hm.map(x => { const d = x.diisi - x.sistem; return '<tr><td>' + esc(x.nama) + '</td><td class="r">' + rp(x.sistem) + '</td><td class="r">' + rp(x.diisi) + '</td><td class="r">' + (d ? (d > 0 ? '+' : '−') + rp(Math.abs(d)) : '0') + '</td></tr>'; }).join('') +
+        '<tr><td><b>Gabungan</b></td><td></td><td></td><td class="r"><b>' + (sel ? (sel > 0 ? '+' : '−') + rp(Math.abs(sel)) : '0') + '</b></td></tr></table>' +
+        (sel === 0 && (selTunai !== 0 || hm.some(x => x.diisi !== x.sistem)) ? '<div class="hint" style="margin-top:6px;">Ada metode yang tertukar (salah pilih metode bayar), tapi total uangnya pas.</div>' : '');
+      modal('Kasir ditutup', '<div class="angkaBesar">' + (sel === 0 ? '✓ ' + (hm.length ? 'Total uang pas' : 'Setoran pas') : (sel > 0 ? 'Lebih ' : 'Kurang ') + rp(Math.abs(sel))) + '</div>' +
+        (hm.length ? tblHM : '<div class="hint" style="text-align:center; margin-top:8px;">Setoran ' + rp(setor) + ', seharusnya ' + rp(r2.seharusnya) + '.</div>') +
+        '<div class="hint" style="text-align:center; margin-top:8px;">' + (S.antrian.shift.length ? 'Rekap terkirim saat ada internet.' : 'Rekap sudah terkirim ke Hub.') + '</div>' +
         '<div id="cetakInfo" class="hint" style="text-align:center; margin-top:8px;">Mencetak laporan tutup kasir...</div>',
         [{ t: 'Cetak ulang laporan', c: 'ghost', f: () => cetakLapTutup(lap) }, { t: 'Selesai', f: () => { tutupModal(); bukaPin('Kasir sudah ditutup.'); } }], () => bukaPin('Kasir sudah ditutup.'));
       cetakLapTutup(lap);
     } }]);
   pasangSelisih($('inSetor'), $('selisih'), r.seharusnya);
+  document.querySelectorAll('.inHM').forEach(x => pasangRupiah(x));
 }
 // ---------- (7 Des) LAPORAN TUTUP KASIR: tercetak otomatis setelah tutup kasir (1 lembar di printer struk) ----------
 // Isi: penjualan (kotor, promo, diskon, bersih, jumlah trx, dibatalkan), pendapatan per metode bayar (yang ada isinya saja),
@@ -1793,7 +1800,7 @@ function catatSegLalu(it) {
   S.shift.segLalu.push({ no: it.no, nama: it.namaKasir, mulai: it.mulai, selesai: it.selesai, dihitung: it.dihitung,
     seharusnya: it.uangAwal + it.tunai - it.kasKeluar });
 }
-function dataLapTutup(setor, catatan) {
+function dataLapTutup(setor, catatan, hm) {
   const sh = S.shift, all = rekapShift(null), tutup = waktu();
   const bersih = all.trx.reduce((a, t) => a + t.total, 0);
   const promo = all.trx.reduce((a, t) => a + (t.promo || []).reduce((b, x) => b + (Number(x.rp) || 0), 0), 0);
@@ -1816,7 +1823,8 @@ function dataLapTutup(setor, catatan) {
     kotor: bersih + promo + diskon, promo: promo, diskon: diskon, bersih: bersih, jumlah: all.trx.length,
     batal: { n: all.batal.length, rp: all.batal.reduce((a, t) => a + t.total, 0) }, metode: metode, kasir: kasir, kas: kas,
     modal: sh.modal, tunai: all.tunai, kasTotal: all.kas, seharusnya: seharusnya, setor: setor, selisih: setor - seharusnya,
-    serah: segLalu.filter(x => x.dihitung !== x.seharusnya).map(x => ({ nama: x.nama, sel: x.dihitung - x.seharusnya })), catatan: catatan || '' };
+    serah: segLalu.filter(x => x.dihitung !== x.seharusnya).map(x => ({ nama: x.nama, sel: x.dihitung - x.seharusnya })), catatan: catatan || '',
+    hm: (hm || []).map(x => ({ nama: x.nama, sistem: x.sistem, diisi: x.diisi })) };
 }
 function bytesLapTutup(d, p) {
   const e = Esc(p.lebar), G = () => e.ln('='.repeat(e.L));
@@ -1846,7 +1854,13 @@ function bytesLapTutup(d, p) {
   e.baris('Modal awal', angkaRp(d.modal)).baris('+ Penjualan tunai', angkaRp(d.tunai)).baris('- Pengeluaran', angkaRp(d.kasTotal));
   e.baris('Seharusnya', angkaRp(d.seharusnya)).baris('Setoran dihitung', angkaRp(d.setor));
   d.serah.forEach(x => e.baris(' serah terima ' + x.nama, selTeks(x.sel)));
-  e.tebal(1).baris('SELISIH', selTeks(d.selisih)).tebal(0);
+  e.tebal(1).baris(d.hm && d.hm.length ? 'SELISIH TUNAI' : 'SELISIH', selTeks(d.selisih)).tebal(0);
+  if (d.hm && d.hm.length) {   // (v1.14) non-tunai yang wajib dihitung + selisih gabungan
+    G(); e.tengah(1).ln('NON-TUNAI DIHITUNG').tengah(0).garis();
+    d.hm.forEach(x => { e.ln(x.nama).baris('  sistem ' + angkaRp(x.sistem) + ' / hitung', angkaRp(x.diisi)).baris('  selisih', selTeks(x.diisi - x.sistem)); });
+    const gab = d.selisih + d.hm.reduce((a, x) => a + x.diisi - x.sistem, 0);
+    e.garis().tebal(1).baris('SELISIH GABUNGAN', selTeks(gab)).tebal(0);
+  }
   G();
   if (d.catatan) e.sisip('Catatan: ' + d.catatan, '');
   e.tengah(1).ln('dicetak ' + tglStruk(waktu())).tengah(0);
