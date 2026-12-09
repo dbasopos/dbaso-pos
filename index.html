@@ -275,7 +275,7 @@
 
 <script>
 'use strict';
-const VERSI_APP = '1.14 (8 Des 2026)';
+const VERSI_APP = '1.15 (10 Des 2026)';
 // =====================================================================
 // PENYIMPANAN DI TABLET (IndexedDB, kunci -> nilai)
 // =====================================================================
@@ -1687,7 +1687,7 @@ function dialogStokHarian() {
   if (!l.length) { modal('Hitung stok harian', '<div class="kosongInfo">Cabang ini tidak punya barang wajib dihitung (diatur admin di Hub).</div>', [], null, { luar: true }); return; }
   const d = draftStok(), st = statusStok();
   const ulang = {}; st.ulang.forEach(x => { ulang[x.kode] = x.n; });
-  modal('Hitung stok harian', '<div class="hint">Hitung sisa barang di cabang. Semua kotak awalnya <b>0</b> (abu-abu): tekan kotaknya, angka langsung tertandai, ketik jumlahnya. Barang yang dibiarkan 0 abu-abu akan ditanyakan saat simpan. Simpan sebagai draft, bisa diperbaiki sampai tutup kasir.</div>' +
+  modal('Hitung stok harian', htmlKirimBelum() + '<div class="hint">Hitung sisa barang di cabang. Semua kotak awalnya <b>0</b> (abu-abu): tekan kotaknya, angka langsung tertandai, ketik jumlahnya. Barang yang dibiarkan 0 abu-abu akan ditanyakan saat simpan. Simpan sebagai draft, bisa diperbaiki sampai tutup kasir.</div>' +
     '<table class="tbl" style="margin-top:8px;">' + l.map(b => {
       const x = d.item[b.kode] || { kotak: [] }, n = Math.max(1, b.kotak || 1);
       return '<tr data-k="' + esc(b.kode) + '"><td style="min-width:120px;"><b>' + esc(b.nama) + '</b><div class="hint">' + esc(b.satuan) + '</div>' +
@@ -1726,6 +1726,15 @@ function dialogStokHarian() {
 }
 function jumlahKotak(k) { return (k || []).reduce((a, v) => a + (Number(String(v).replace(',', '.')) || 0), 0); }
 
+// (v1.15) kiriman pusat yang sudah dikirim tapi belum DITERIMA cabang (dari Sync). Barang datang tapi Terima belum ditekan
+// -> hitung stok tutup kasir hari ini lebih (+), besok setelah diterima kurang (-) = dobel.
+function kirimBelum() { return (M().kirimBelum || []); }
+function htmlKirimBelum() {
+  const kb = kirimBelum(); if (!kb.length) return '';
+  return '<div style="margin:6px 0 8px; padding:8px 10px; border-radius:8px; background:#fff4e5; color:#92400e; font-size:13.5px;">⚠ <b>' + kb.length + ' kiriman pusat belum diterima</b>: ' +
+    esc(kb.map(k => k.no).join(', ')) + '.<br>Kalau barangnya <b>sudah datang</b>, tekan <b>Terima</b> di Hub (akun cabang) <b>sebelum tutup kasir</b>, lalu Sync. ' +
+    'Kalau tidak, stok hari ini tercatat lebih dan besok kurang.</div>';
+}
 async function dialogTutup() {
   if (!S.shift) { tumpuk('Kasir belum dibuka.'); return; }
   if (S.kasir.id !== S.shift.segmen.idKasir) { tumpuk('Hanya kasir aktif yang bisa tutup kasir.'); return; }
@@ -1739,7 +1748,7 @@ async function dialogTutup() {
     return;
   }
   const r = rekapShift(S.shift.segmen.no), rAll = rekapShift(null);
-  modal('Rekap kas & tutup kasir', '<div>Kasir: <b>' + esc(S.kasir.nama) + '</b> sejak ' + esc(S.shift.segmen.mulai.slice(11, 16)) + '</div>' +
+  modal('Rekap kas & tutup kasir', htmlKirimBelum() + '<div>Kasir: <b>' + esc(S.kasir.nama) + '</b> sejak ' + esc(S.shift.segmen.mulai.slice(11, 16)) + '</div>' +
     htmlRekapSeg(r, S.shift.segmen.no === 1 ? 'Modal awal' : 'Uang awal (dari serah terima)') +
     (S.shift.segmen.no > 1 ? '<div class="hint">Seluruh hari: ' + rAll.trx.length + ' transaksi.</div>' : '') +
     (daftarHitung().length ? '<div class="hint" style="color:var(--hijau); margin-top:6px;">✓ Hitung stok harian lengkap (' + daftarHitung().length + ' barang)</div>' : '') +
@@ -1757,6 +1766,17 @@ async function dialogTutup() {
       await sinkron(true);
       if (belumTerkirim()) { sibuk(false);
         $('ttpErr').textContent = 'Masih ada ' + belumTerkirim() + ' data belum terkirim (' + (S.gagalSync || 'cek internet') + '). Tutup kasir harus menunggu semua terkirim supaya rekap di Hub cocok.'; return; }
+      // (v1.15) data Sync barusan: masih ada kiriman belum diterima? Peringatan, boleh tetap lanjut (barang memang belum datang).
+      const kb = kirimBelum();
+      if (kb.length) {
+        sibuk(false);
+        const lanjut = confirm('⚠ Ada ' + kb.length + ' kiriman dari pusat yang BELUM DITERIMA:\n' + kb.map(k => '• ' + k.no + (k.dicek ? ' (dikirim ' + k.dicek.slice(5, 16) + ')' : '')).join('\n') +
+          '\n\nBarangnya SUDAH DATANG? Tekan Batal, lalu Terima dulu di Hub (akun cabang) dan tutup kasir lagi.\n' +
+          'Kalau tetap ditutup sekarang padahal barang sudah datang: stok hari ini tercatat LEBIH, besok KURANG.\n\n' +
+          'OK = barang memang BELUM datang, tetap tutup kasir.');
+        if (!lanjut) { $('ttpErr').textContent = 'Terima dulu kiriman ' + kb.map(k => k.no).join(', ') + ' di Hub, lalu tekan Tutup kasir lagi.'; return; }
+        sibuk(true, 'Menutup kasir...');
+      }
       const st2 = statusStok();
       if (daftarHitung().length && !st2.lengkap) { sibuk(false); $('ttpErr').textContent = 'Ada barang terjual setelah dihitung / dibatalkan admin. Buka Hitung Stok Harian lagi.'; return; }
       const r2 = rekapShift(S.shift.segmen.no), all = rekapShift(null), setor = nilaiRupiah($('inSetor'));
