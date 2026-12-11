@@ -275,7 +275,7 @@
 
 <script>
 'use strict';
-const VERSI_APP = '1.15 (10 Des 2026)';
+const VERSI_APP = '1.16 (11 Des 2026)';
 // =====================================================================
 // PENYIMPANAN DI TABLET (IndexedDB, kunci -> nilai)
 // =====================================================================
@@ -1732,7 +1732,7 @@ function kirimBelum() { return (M().kirimBelum || []); }
 function htmlKirimBelum() {
   const kb = kirimBelum(); if (!kb.length) return '';
   return '<div style="margin:6px 0 8px; padding:8px 10px; border-radius:8px; background:#fff4e5; color:#92400e; font-size:13.5px;">⚠ <b>' + kb.length + ' kiriman pusat belum diterima</b>: ' +
-    esc(kb.map(k => k.no).join(', ')) + '.<br>Kalau barangnya <b>sudah datang</b>, tekan <b>Terima</b> di Hub (akun cabang) <b>sebelum tutup kasir</b>, lalu Sync. ' +
+    esc(kb.map(k => k.no).join(', ')) + '.<br><b>Tutup kasir tidak bisa</b> sebelum kiriman ini diterima: tekan <b>Terima</b> di Hub (akun cabang), lalu Sync. ' +
     'Kalau tidak, stok hari ini tercatat lebih dan besok kurang.</div>';
 }
 async function dialogTutup() {
@@ -1766,16 +1766,14 @@ async function dialogTutup() {
       await sinkron(true);
       if (belumTerkirim()) { sibuk(false);
         $('ttpErr').textContent = 'Masih ada ' + belumTerkirim() + ' data belum terkirim (' + (S.gagalSync || 'cek internet') + '). Tutup kasir harus menunggu semua terkirim supaya rekap di Hub cocok.'; return; }
-      // (v1.15) data Sync barusan: masih ada kiriman belum diterima? Peringatan, boleh tetap lanjut (barang memang belum datang).
+      // (v1.16) Ro: kiriman pusat yang belum DITERIMA -> TIDAK BOLEH tutup kasir (blok total, juga kalau barang belum sampai).
+      // Daftar dari Sync barusan; kalau tablet offline dipakai daftar Sync terakhir.
       const kb = kirimBelum();
       if (kb.length) {
         sibuk(false);
-        const lanjut = confirm('⚠ Ada ' + kb.length + ' kiriman dari pusat yang BELUM DITERIMA:\n' + kb.map(k => '• ' + k.no + (k.dicek ? ' (dikirim ' + k.dicek.slice(5, 16) + ')' : '')).join('\n') +
-          '\n\nBarangnya SUDAH DATANG? Tekan Batal, lalu Terima dulu di Hub (akun cabang) dan tutup kasir lagi.\n' +
-          'Kalau tetap ditutup sekarang padahal barang sudah datang: stok hari ini tercatat LEBIH, besok KURANG.\n\n' +
-          'OK = barang memang BELUM datang, tetap tutup kasir.');
-        if (!lanjut) { $('ttpErr').textContent = 'Terima dulu kiriman ' + kb.map(k => k.no).join(', ') + ' di Hub, lalu tekan Tutup kasir lagi.'; return; }
-        sibuk(true, 'Menutup kasir...');
+        $('ttpErr').innerHTML = '⛔ <b>Belum bisa tutup kasir.</b> Ada ' + kb.length + ' kiriman pusat yang belum diterima: <b>' + esc(kb.map(k => k.no).join(', ')) + '</b>.<br>' +
+          'Tekan <b>Terima</b> di Hub (akun cabang) dulu, cocokkan jumlahnya, lalu tekan Tutup kasir lagi.' + (S.gagalSync ? '<br>Tablet belum tersambung (' + esc(S.gagalSync) + '): sambungkan internet supaya daftar terbaru terbaca.' : '');
+        return;
       }
       const st2 = statusStok();
       if (daftarHitung().length && !st2.lengkap) { sibuk(false); $('ttpErr').textContent = 'Ada barang terjual setelah dihitung / dibatalkan admin. Buka Hitung Stok Harian lagi.'; return; }
