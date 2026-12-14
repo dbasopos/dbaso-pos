@@ -275,7 +275,7 @@
 
 <script>
 'use strict';
-const VERSI_APP = '1.16 (11 Des 2026)';
+const VERSI_APP = '1.17 (14 Des 2026)';
 // =====================================================================
 // PENYIMPANAN DI TABLET (IndexedDB, kunci -> nilai)
 // =====================================================================
@@ -1849,8 +1849,10 @@ function bytesLapTutup(d, p) {
   const selTeks = v => v === 0 ? 'PAS' : (v > 0 ? 'LEBIH ' : 'KURANG ') + angkaRp(Math.abs(v));
   const st = M().struk || {};
   e.tengah(1).ukuran(1, 1).ln((st.kepala && st.kepala[0]) || 'DBASO ETAM').ukuran(0, 0).ln(d.cabang).tebal(1).ln('LAPORAN TUTUP KASIR').tebal(0).tengah(0).garis();
-  e.ln('Tanggal : ' + d.buka.slice(8, 10) + '/' + d.buka.slice(5, 7) + '/' + d.buka.slice(0, 4));
-  e.ln('Buka    : ' + d.buka.slice(11, 16) + (d.tutup.slice(0, 10) !== d.buka.slice(0, 10) ? ' (' + d.buka.slice(8, 10) + '/' + d.buka.slice(5, 7) + ')' : '') + '  Tutup : ' + d.tutup.slice(11, 16));
+  // (v1.17) tanggal buka & tanggal tutup ditulis lengkap (tutup bisa lewat tengah malam / besoknya)
+  e.ln('Buka    : ' + tglStruk(d.buka));
+  e.ln('Tutup   : ' + tglStruk(d.tutup) + (d.tutup.slice(0, 10) !== d.buka.slice(0, 10) ? ' *' : ''));
+  if (d.tutup.slice(0, 10) !== d.buka.slice(0, 10)) e.ln('* tutup beda tanggal dgn buka');
   e.ln('Tablet  : ' + d.perangkat).ln('Ditutup : ' + d.ditutup); G();
   e.tengah(1).ln('PENJUALAN').tengah(0).garis();
   e.baris('Penjualan kotor', angkaRp(d.kotor));
@@ -1900,7 +1902,7 @@ async function cetakLapTutup(d) {
 function dialogLapTutup() {
   let d = null; try { d = JSON.parse(localStorage.getItem(LAP_TUTUP) || 'null'); } catch (e) {}
   if (!d) { modal('Cetak ulang laporan tutup', '<div class="kosongInfo">Belum ada laporan tutup kasir di tablet ini.</div>', [{ t: 'Tutup', f: tutupModal }]); return; }
-  modal('Cetak ulang laporan tutup', '<div>Laporan terakhir: <b>' + esc(tglStruk(d.buka)) + ' - ' + esc(d.tutup.slice(11, 16)) + '</b>, ditutup ' + esc(d.ditutup) + '.</div>' +
+  modal('Cetak ulang laporan tutup', '<div>Laporan terakhir: buka <b>' + esc(tglStruk(d.buka)) + '</b>, tutup <b>' + esc(tglStruk(d.tutup)) + '</b>, ditutup ' + esc(d.ditutup) + '.</div>' +
     '<div class="hint" style="margin-top:6px;">Penjualan bersih ' + rp(d.bersih) + ' (' + d.jumlah + ' transaksi), pengeluaran ' + rp(d.kasTotal) + ', setoran ' + rp(d.setor) + '.</div>' +
     '<div id="cetakInfo" class="hint" style="margin-top:8px;"></div>',
     [{ t: 'Tutup', c: 'ghost', f: tutupModal }, { t: 'Cetak', f: () => cetakLapTutup(d) }]);
