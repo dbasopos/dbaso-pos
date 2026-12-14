@@ -275,7 +275,7 @@
 
 <script>
 'use strict';
-const VERSI_APP = '1.17 (14 Des 2026)';
+const VERSI_APP = '1.18 (14 Des 2026)';
 // =====================================================================
 // PENYIMPANAN DI TABLET (IndexedDB, kunci -> nilai)
 // =====================================================================
@@ -1798,8 +1798,10 @@ async function dialogTutup() {
         hm.map(x => { const d = x.diisi - x.sistem; return '<tr><td>' + esc(x.nama) + '</td><td class="r">' + rp(x.sistem) + '</td><td class="r">' + rp(x.diisi) + '</td><td class="r">' + (d ? (d > 0 ? '+' : '−') + rp(Math.abs(d)) : '0') + '</td></tr>'; }).join('') +
         '<tr><td><b>Gabungan</b></td><td></td><td></td><td class="r"><b>' + (sel ? (sel > 0 ? '+' : '−') + rp(Math.abs(sel)) : '0') + '</b></td></tr></table>' +
         (sel === 0 && (selTunai !== 0 || hm.some(x => x.diisi !== x.sistem)) ? '<div class="hint" style="margin-top:6px;">Ada metode yang tertukar (salah pilih metode bayar), tapi total uangnya pas.</div>' : '');
+      const ps = lap.pisah, htmlPisah = !ps ? '' : '<div class="hint" style="text-align:center; margin-top:8px;">Biaya dari uang <b>' + (ps.dari === 'MODAL' ? 'modal' : 'penjualan') + '</b>: sisa modal <b>' + rp(ps.sisaModal) +
+        '</b> · uang penjualan tunai <b>' + rp(ps.uangJual) + '</b>' + (ps.dari === 'MODAL' && ps.pakaiModal ? ' · modal terpakai ' + rp(ps.pakaiModal) : '') + (ps.dari === 'MODAL' && ps.dariJual ? ' (biaya melebihi modal ' + rp(ps.dariJual) + ' diambil dari penjualan)' : '') + '.</div>';
       modal('Kasir ditutup', '<div class="angkaBesar">' + (sel === 0 ? '✓ ' + (hm.length ? 'Total uang pas' : 'Setoran pas') : (sel > 0 ? 'Lebih ' : 'Kurang ') + rp(Math.abs(sel))) + '</div>' +
-        (hm.length ? tblHM : '<div class="hint" style="text-align:center; margin-top:8px;">Setoran ' + rp(setor) + ', seharusnya ' + rp(r2.seharusnya) + '.</div>') +
+        (hm.length ? tblHM : '<div class="hint" style="text-align:center; margin-top:8px;">Setoran ' + rp(setor) + ', seharusnya ' + rp(r2.seharusnya) + '.</div>') + htmlPisah +
         '<div class="hint" style="text-align:center; margin-top:8px;">' + (S.antrian.shift.length ? 'Rekap terkirim saat ada internet.' : 'Rekap sudah terkirim ke Hub.') + '</div>' +
         '<div id="cetakInfo" class="hint" style="text-align:center; margin-top:8px;">Mencetak laporan tutup kasir...</div>',
         [{ t: 'Cetak ulang laporan', c: 'ghost', f: () => cetakLapTutup(lap) }, { t: 'Selesai', f: () => { tutupModal(); bukaPin('Kasir sudah ditutup.'); } }], () => bukaPin('Kasir sudah ditutup.'));
@@ -1807,6 +1809,16 @@ async function dialogTutup() {
     } }]);
   pasangSelisih($('inSetor'), $('selisih'), r.seharusnya);
   document.querySelectorAll('.inHM').forEach(x => pasangRupiah(x));
+}
+// (v1.18, Ro 14 Des) biaya (kas keluar) cabang diambil dari uang MODAL atau uang PENJUALAN, diatur admin pusat per cabang (Sync d.biayaDari).
+// Total laci & selisih TIDAK berubah; yang dipisah hanya: sisa modal vs uang penjualan tunai.
+//   PENJUALAN: sisa modal = modal, uang penjualan = tunai - biaya.
+//   MODAL    : biaya dipotong dari modal dulu; kalau biaya > modal, sisanya dari uang penjualan.
+// Contoh modal 100.000, tunai 500.000, biaya 5.000 -> MODAL: sisa modal 95.000, penjualan 500.000; PENJUALAN: 100.000 & 495.000.
+function biayaDari() { return String(M().biayaDari || '').toUpperCase() === 'MODAL' ? 'MODAL' : 'PENJUALAN'; }
+function pisahUang(modal, tunai, kas, dari) {
+  const pakaiModal = dari === 'MODAL' ? Math.max(0, Math.min(kas, modal)) : 0;
+  return { dari: dari, pakaiModal: pakaiModal, dariJual: kas - pakaiModal, sisaModal: modal - pakaiModal, uangJual: tunai - (kas - pakaiModal) };
 }
 // ---------- (7 Des) LAPORAN TUTUP KASIR: tercetak otomatis setelah tutup kasir (1 lembar di printer struk) ----------
 // Isi: penjualan (kotor, promo, diskon, bersih, jumlah trx, dibatalkan), pendapatan per metode bayar (yang ada isinya saja),
@@ -1842,7 +1854,8 @@ function dataLapTutup(setor, catatan, hm) {
     batal: { n: all.batal.length, rp: all.batal.reduce((a, t) => a + t.total, 0) }, metode: metode, kasir: kasir, kas: kas,
     modal: sh.modal, tunai: all.tunai, kasTotal: all.kas, seharusnya: seharusnya, setor: setor, selisih: setor - seharusnya,
     serah: segLalu.filter(x => x.dihitung !== x.seharusnya).map(x => ({ nama: x.nama, sel: x.dihitung - x.seharusnya })), catatan: catatan || '',
-    hm: (hm || []).map(x => ({ nama: x.nama, sistem: x.sistem, diisi: x.diisi })) };
+    hm: (hm || []).map(x => ({ nama: x.nama, sistem: x.sistem, diisi: x.diisi })),
+    pisah: pisahUang(sh.modal, all.tunai, all.kas, biayaDari()) };
 }
 function bytesLapTutup(d, p) {
   const e = Esc(p.lebar), G = () => e.ln('='.repeat(e.L));
@@ -1872,7 +1885,14 @@ function bytesLapTutup(d, p) {
   e.garis().tebal(1).baris('TOTAL PENGELUARAN', angkaRp(d.kasTotal)).tebal(0);
   G(); e.tengah(1).ln('UANG TUNAI DI LACI').tengah(0).garis();
   e.baris('Modal awal', angkaRp(d.modal)).baris('+ Penjualan tunai', angkaRp(d.tunai)).baris('- Pengeluaran', angkaRp(d.kasTotal));
-  e.baris('Seharusnya', angkaRp(d.seharusnya)).baris('Setoran dihitung', angkaRp(d.setor));
+  e.baris('Seharusnya', angkaRp(d.seharusnya));
+  if (d.pisah) {   // (v1.18) pisah sisa modal & uang penjualan sesuai pengaturan cabang
+    e.ln('Biaya dari uang ' + (d.pisah.dari === 'MODAL' ? 'MODAL' : 'PENJUALAN') + ':');
+    e.baris(' Sisa modal', angkaRp(d.pisah.sisaModal)).baris(' Uang penjualan tunai', angkaRp(d.pisah.uangJual));
+    if (d.pisah.dari === 'MODAL' && d.pisah.pakaiModal) e.baris(' Modal terpakai', angkaRp(d.pisah.pakaiModal));
+    if (d.pisah.dari === 'MODAL' && d.pisah.dariJual) e.baris(' Biaya > modal, dr jual', angkaRp(d.pisah.dariJual));
+  }
+  e.baris('Setoran dihitung', angkaRp(d.setor));
   d.serah.forEach(x => e.baris(' serah terima ' + x.nama, selTeks(x.sel)));
   e.tebal(1).baris(d.hm && d.hm.length ? 'SELISIH TUNAI' : 'SELISIH', selTeks(d.selisih)).tebal(0);
   if (d.hm && d.hm.length) {   // (v1.14) non-tunai yang wajib dihitung + selisih gabungan
