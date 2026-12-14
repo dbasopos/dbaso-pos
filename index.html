@@ -275,7 +275,7 @@
 
 <script>
 'use strict';
-const VERSI_APP = '1.19 (14 Des 2026)';
+const VERSI_APP = '1.20 (14 Des 2026)';
 // =====================================================================
 // PENYIMPANAN DI TABLET (IndexedDB, kunci -> nilai)
 // =====================================================================
@@ -930,14 +930,44 @@ $('btnTitik').onclick = () => {
 };
 // ---------- simpan / kosongkan ----------
 $('btnHapusKr').onclick = () => { if (!S.kr.item.length) return; tanya('Kosongkan keranjang?', 'Semua produk di keranjang dihapus.', () => { S.kr = krBaru(); simpanKr(); gambarKeranjang(); gambarGrid(); }, 'Kosongkan', 'merah'); };
+// (v1.20, Ro 14 Des) SIMPAN KERANJANG = cetak tiket DAPUR. Nama/meja yang diisi jadi "pelanggan" keranjang itu, jadi saat dibuka & disimpan lagi
+// nama & catatan per item tetap ikut. Disimpan ulang: dapur hanya menerima TAMBAHAN (dan BATAL kalau jumlah dikurangi), bukan semua lagi.
+// Saat keranjang tersimpan dibayar: struk pembeli + tiket hanya untuk yang belum pernah dikirim ke dapur.
+function kunciDapur(it) { return it.kode + '|' + (it.opsi || []).map(o => o.nama).join(',') + '|' + (it.catatan || ''); }
+function itemDapurKr() {   // daftar yang harus dibuat dapur (termasuk hadiah promo), bentuk sama seperti item transaksi
+  const h = hitungKr();
+  return S.kr.item.map((it, i) => ({ kode: it.kode, nama: it.nama, jumlah: it.jumlah, opsi: h.brs[i].opsi.map(o => ({ grup: o.grup, nama: o.nama })), catatan: it.catatan || '' }))
+    .concat(h.gratis.filter(x => !x.lepas).map(x => ({ kode: x.kode, nama: x.nama, jumlah: x.jumlah, opsi: [], catatan: '' })));
+}
+function bedaDapur(lama, baru) {   // lama: { kunci: {jumlah,...} } yang sudah tercetak; baru: daftar sekarang -> { kirim: [...], peta }
+  const peta = {}, kirim = [];
+  baru.forEach(it => { const k = kunciDapur(it); peta[k] = peta[k] ? Object.assign({}, peta[k], { jumlah: peta[k].jumlah + it.jumlah }) : Object.assign({}, it); });
+  Object.keys(peta).forEach(k => { const d = peta[k].jumlah - ((lama || {})[k] ? lama[k].jumlah : 0); if (d > 0) kirim.push(Object.assign({}, peta[k], { jumlah: d })); });
+  Object.keys(lama || {}).forEach(k => { const d = lama[k].jumlah - (peta[k] ? peta[k].jumlah : 0); if (d > 0) kirim.push(Object.assign({}, lama[k], { jumlah: d, nama: 'BATAL ' + lama[k].nama })); });
+  return { kirim: kirim, peta: peta };
+}
+async function cetakDapur(items, pelanggan, judulTambah, tipe) {
+  if (!items.length || !S.printer.length) return;
+  const t = { no: judulTambah || 'PESANAN', waktu: waktu(), namaKasir: S.kasir ? S.kasir.nama : '', tipe: tipe || 'TOKO', pelanggan: pelanggan, item: items };
+  const gagal = [];
+  for (const r of rencanaCetak(t, 'tiket')) { try { await kirimPrinter(r.p, r.data); } catch (e) { gagal.push(r.p.nama); } }
+  gambarPrinter();
+  if (gagal.length) tumpuk('⚠ Tiket dapur tidak tercetak di: ' + gagal.join(', ') + '. Sambungkan printer (🖨), lalu Keranjang tersimpan › Dapur untuk cetak ulang.', 7000);
+}
 $('btnSimpan').onclick = () => {
   if (!S.kr.item.length) { tumpuk('Keranjang kosong.'); return; }
-  modal('Simpan keranjang', '<label class="lbl" for="inLabel">Nama / nomor meja / order</label><input id="inLabel" maxlength="40" value="' + esc(S.kr.pelanggan) + '">',
+  const pernah = !!S.kr.dapur;
+  modal('Simpan keranjang', '<label class="lbl" for="inLabel">Nama / nomor meja / order</label><input id="inLabel" maxlength="40" value="' + esc(S.kr.pelanggan) + '">' +
+    '<div class="hint" style="margin-top:6px;">' + (S.printer.some(p => p.tiket) || S.printer.length ? (pernah ? 'Tiket dapur dicetak untuk TAMBAHAN / perubahan saja.' : 'Tiket dapur langsung dicetak.') : 'Belum ada printer: tiket dapur tidak dicetak.') + '</div>',
     [{ t: 'Batal', c: 'ghost', f: tutupModal }, { t: 'Simpan', f: async () => {
-      const label = $('inLabel').value.trim() || ('Keranjang ' + waktu().slice(11, 16));
-      S.simpanan.unshift({ id: uuid(), label: label, waktu: waktu(), kasir: S.kasir.nama, kr: S.kr });
+      const isi = $('inLabel').value.trim(), label = isi || S.kr.pelanggan || ('Keranjang ' + waktu().slice(11, 16));
+      if (isi) S.kr.pelanggan = isi;   // nama/meja ikut keranjang -> tetap ada saat dibuka & disimpan lagi, juga di struk
+      const b = bedaDapur(S.kr.dapur, itemDapurKr()), sebelum = !!S.kr.dapur, kr = S.kr;
+      kr.dapur = b.peta;
+      S.simpanan.unshift({ id: uuid(), label: label, waktu: waktu(), kasir: S.kasir.nama, kr: kr });
       await simpanKe('simpanan');
-      S.kr = krBaru(); simpanKr(); tutupModal(); gambarSemua(); tumpuk('Tersimpan: ' + label); sinkron();
+      S.kr = krBaru(); simpanKr(); tutupModal(); gambarSemua(); tumpuk('Tersimpan: ' + label + (b.kirim.length && S.printer.length ? ' · tiket dapur dicetak' : '')); sinkron();
+      await cetakDapur(b.kirim, label, sebelum ? 'TAMBAHAN' : 'PESANAN', kr.tipe);
     } }]);
   setTimeout(() => $('inLabel').focus(), 50);
 };
@@ -947,14 +977,21 @@ function dialogSimpanan() {
   modal('Keranjang tersimpan', S.simpanan.map((x, i) => {
     const jml = x.kr.item.reduce((a, b) => a + b.jumlah, 0);
     return '<div class="opRow"><span class="nm"><b>' + esc(x.label) + '</b><br><span class="hint">' + esc(x.waktu.slice(11, 16) + ' · ' + x.kasir + ' · ' + jml + ' item · ' + namaTipe(x.kr.tipe)) + '</span></span>' +
-      '<button class="ghost" data-h="' + i + '">Hapus</button><button data-b="' + i + '">Buka</button></div>';
+      '<button class="ghost" data-h="' + i + '">Hapus</button><button class="ghost" data-d="' + i + '" title="Cetak ulang tiket dapur (semua isi)">Dapur</button><button data-b="' + i + '">Buka</button></div>';
   }).join(''), [], null, { luar: true });
   $('mIsi').onclick = async e => {
     const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.d !== undefined) {   // (v1.20) cetak ulang tiket dapur keranjang tersimpan (semua isinya, ditandai CETAK ULANG)
+      const x = S.simpanan[Number(b.dataset.d)], simpan = S.kr; S.kr = x.kr; let items; try { items = itemDapurKr(); } finally { S.kr = simpan; }
+      if (!S.printer.length) { tumpuk('Belum ada printer.'); return; }
+      tumpuk('Mencetak ulang tiket dapur ' + x.label + '...'); await cetakDapur(items, x.label, 'CETAK ULANG', x.kr.tipe); return;
+    }
     if (b.dataset.h !== undefined) { const i = Number(b.dataset.h); tanya('Hapus keranjang?', S.simpanan[i].label, async () => { S.simpanan.splice(i, 1); await simpanKe('simpanan'); gambarSemua(); dialogSimpanan(); }, 'Hapus', 'merah'); return; }
     if (b.dataset.b !== undefined) {
       const i = Number(b.dataset.b);
-      const buka = async () => { const x = S.simpanan.splice(i, 1)[0]; S.kr = x.kr; await simpanKe('simpanan'); simpanKr(); tutupModal(); gambarSemua(); tumpuk('Keranjang ' + x.label + ' dibuka.'); };
+      const buka = async () => { const x = S.simpanan.splice(i, 1)[0]; S.kr = x.kr;
+        if (!S.kr.pelanggan && x.label && !/^Keranjang \d\d:\d\d$/.test(x.label)) S.kr.pelanggan = x.label;   // (v1.20) simpanan lama: nama ikut
+        await simpanKe('simpanan'); simpanKr(); tutupModal(); gambarSemua(); tumpuk('Keranjang ' + x.label + ' dibuka.'); };
       if (S.kr.item.length) { tutupModal(); tanya('Keranjang sekarang belum kosong', 'Simpan dulu keranjang yang sedang diisi, atau buang?', async () => { S.kr = krBaru(); await buka(); }, 'Buang & buka'); }
       else buka();
     }
@@ -1032,6 +1069,8 @@ async function selesaiTransaksi(h, metode, dibayar) {
     subtotal: h.sub, diskon: S.kr.diskon ? { jenis: S.kr.diskon.jenis, nilai: S.kr.diskon.nilai, rp: h.diskon, kode: S.kr.diskon.kode, nama: S.kr.diskon.namaAlasan } : {},
     total: h.total, metode: metode, dibayar: dibayar, kembali: metode === 'TUNAI' ? dibayar - h.total : 0
   };
+  // (v1.20) keranjang yang sudah pernah dicetak ke dapur saat disimpan: dapur hanya menerima sisanya (yang belum pernah dikirim)
+  const dapurLama = S.kr.dapur ? bedaDapur(S.kr.dapur, itemDapurKr()).kirim : null;
   S.antrian.transaksi.push(t);
   S.riwayat.unshift(Object.assign({}, t, { status: 'BELUM' }));
   if (S.riwayat.length > 600) S.riwayat.length = 600;
@@ -1039,7 +1078,8 @@ async function selesaiTransaksi(h, metode, dibayar) {
   try { await Promise.all([simpanKe('antrian'), simpanKe('riwayat'), simpanKr()]); } finally { sibuk(false); }
   tutupKrHp(); gambarSemua();
   tampilStruk(S.riwayat[0], true);
-  cetakTransaksi(S.riwayat[0], 'semua');
+  if (dapurLama) (async () => { await cetakTransaksi(S.riwayat[0], 'nota'); if (dapurLama.length) await cetakDapur(dapurLama, t.pelanggan, 'TAMBAHAN ' + t.no.split('-').slice(-1)[0], t.tipe); })();
+  else cetakTransaksi(S.riwayat[0], 'semua');
   sinkron();
 }
 function htmlStruk(t) {
