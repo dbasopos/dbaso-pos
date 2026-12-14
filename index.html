@@ -275,7 +275,7 @@
 
 <script>
 'use strict';
-const VERSI_APP = '1.20 (14 Des 2026)';
+const VERSI_APP = '1.21 (14 Des 2026)';
 // =====================================================================
 // PENYIMPANAN DI TABLET (IndexedDB, kunci -> nilai)
 // =====================================================================
@@ -1134,10 +1134,28 @@ function prnPasangDev(p, dev) {
   PRN[p.id].dev = dev;
 }
 // sambung: pakai perangkat yang sudah dikenal (tanpa memilih lagi); pilih = true -> tampilkan daftar Bluetooth (harus dari tombol)
+// (v1.21, Ro 14 Des) setelah aplikasi ditutup & dibuka lagi, printer dari getDevices() belum "dikenal" Bluetooth tablet ->
+// langsung connect = "Bluetooth Device is no longer in range". Harus dengar dulu sinyal printer (watchAdvertisements), baru connect.
+// watchAdvertisements butuh flag Chrome "Experimental Web Platform features"; tanpa itu langsung connect seperti dulu.
+function prnBisaIklan() { return typeof BluetoothDevice !== 'undefined' && 'watchAdvertisements' in BluetoothDevice.prototype; }
+function tungguIklan(dev, ms) {
+  if (!dev.watchAdvertisements) return Promise.resolve();
+  return new Promise((ok, no) => {
+    const ac = new AbortController();
+    const t = setTimeout(() => { ac.abort(); no(new Error('no longer in range')); }, ms);
+    dev.addEventListener('advertisementreceived', () => { clearTimeout(t); ac.abort(); ok(); }, { once: true });
+    dev.watchAdvertisements({ signal: ac.signal }).catch(() => { clearTimeout(t); ok(); });   // tidak bisa mendengar -> coba connect saja
+  });
+}
+function pesanPrinter(e) {
+  const m = (e && e.message) || String(e);
+  return /no longer in range|out of range|not in range/i.test(m) ? 'Printer tidak terdeteksi: pastikan printer MENYALA, dekat tablet, dan tidak sedang tersambung ke HP/tablet lain.' : m;
+}
 async function sambungPrinter(p, pilih) {
   if (!navigator.bluetooth) throw new Error('Chrome ini tidak mendukung Bluetooth.');
-  let dev = PRN[p.id] && PRN[p.id].dev;
-  if (!dev && !pilih && navigator.bluetooth.getDevices) { try { dev = (await navigator.bluetooth.getDevices()).find(d => d.id === p.devId); } catch (e) { /* tidak didukung */ } }
+  let dev = pilih === 'ulang' ? null : PRN[p.id] && PRN[p.id].dev, dariDaftar = false;
+  if (!dev && !pilih && navigator.bluetooth.getDevices) { try { dev = (await navigator.bluetooth.getDevices()).find(d => d.id === p.devId); dariDaftar = !!dev; } catch (e) { /* tidak didukung */ } }
+  if (dariDaftar || (dev && !(PRN[p.id] && PRN[p.id].pernah))) await tungguIklan(dev, 10000);
   if (!dev) {
     if (!pilih) throw new Error('perlu dipilih ulang');
     dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: PRN_LAYANAN });
@@ -1146,8 +1164,8 @@ async function sambungPrinter(p, pilih) {
     p.devId = dev.id; if (!p.nama || p.nama === 'Printer') p.nama = dev.name || 'Printer'; await simpanKe('printer');
   }
   prnPasangDev(p, dev);
-  const j = await prnCariJalur(dev);
-  PRN[p.id].ch = j.ch; PRN[p.id].nr = j.nr;
+  let j; try { j = await prnCariJalur(dev); } catch (e) { throw new Error(pesanPrinter(e)); }
+  PRN[p.id].ch = j.ch; PRN[p.id].nr = j.nr; PRN[p.id].pernah = true; p.pilihUlang = false;
   gambarPrinter();
 }
 // (v1.19, Ro 14 Des) printer menyambung SENDIRI tanpa tekan tombol: saat aplikasi dibuka, saat tablet bangun dari layar mati,
@@ -1163,7 +1181,7 @@ async function autoSambungPrinter() {
   try {
     for (const p of S.printer) {
       if (prnTersambung(p)) continue;
-      try { await denganBatas(sambungPrinter(p, false), 12000); } catch (e) { /* printer mati / jauh: dicoba lagi nanti */ }
+      try { await denganBatas(sambungPrinter(p, false), 20000); } catch (e) { /* printer mati / jauh: dicoba lagi nanti */ }
     }
   } finally { prnAutoJalan = false; gambarPrinter(); }
 }
@@ -1335,7 +1353,9 @@ function dialogPrinter() {
   if (!navigator.bluetooth) { modal('Printer', '<div class="err">Chrome di perangkat ini tidak mendukung Bluetooth. Pakai Chrome terbaru di Android.</div>', [], null, { luar: true }); return; }
   const w = peringatanPrinter();
   modal('Pengaturan printer', '<div class="hint">Diatur per tablet. Printer: nyalakan Bluetooth tablet & printer. Kalau "putus", tekan Sambungkan.</div>' +
-    (prnBisaAuto() ? '<div class="hint" style="color:var(--hijau, #1a7a3d); margin-top:4px;">✓ Sambung otomatis aktif: printer yang menyala tersambung sendiri (cek tiap 30 detik).</div>'
+    (prnBisaAuto() ? '<div class="hint" style="color:var(--hijau, #1a7a3d); margin-top:4px;">✓ Sambung otomatis aktif: printer yang menyala tersambung sendiri (cek tiap 30 detik).</div>' +
+      (prnBisaIklan() ? '' : '<div class="hint" style="color:var(--kuning); margin-top:4px;">⚠ Supaya tetap tersambung sendiri setelah aplikasi ditutup & dibuka lagi, aktifkan juga di <b>chrome://flags</b>: ' +
+        '<b>Experimental Web Platform features</b> → <b>Enabled</b> → <b>Relaunch</b>. Tanpa ini bisa muncul "printer tidak terdeteksi" → tekan Sambungkan 2x.</div>')
       : '<div class="hint" style="color:var(--kuning); margin-top:6px;">⚠ Sambung otomatis BELUM aktif di Chrome tablet ini, jadi tiap printer harus ditekan Sambungkan setelah aplikasi dibuka ulang.<br>' +
         'Cara mengaktifkan (sekali saja): buka Chrome, ketik <b>chrome://flags</b>, cari <b>Use the new permissions backend for Web Bluetooth</b> → <b>Enabled</b> → <b>Relaunch</b>. ' +
         'Lalu buka aplikasi kasir dan tekan <b>Sambungkan</b> sekali di tiap printer.</div>') +
@@ -1355,10 +1375,17 @@ function dialogPrinter() {
     if (b.dataset.a === 'atur') { dialogAturPrinter(p); return; }
     b.disabled = true; $('prnErr').textContent = '';
     try {
-      if (b.dataset.a === 'sambung') { try { await sambungPrinter(p, false); } catch (e1) { await sambungPrinter(p, true); } }
+      // (v1.21) gagal sambung printer yang sudah dikenal -> tekan Sambungkan sekali lagi = pilih dari daftar Bluetooth (butuh sentuhan baru)
+      if (b.dataset.a === 'sambung') {
+        if (p.pilihUlang) await sambungPrinter(p, 'ulang');
+        else try { await sambungPrinter(p, false); } catch (e1) {
+          if (e1.message === 'perlu dipilih ulang') await sambungPrinter(p, 'ulang');
+          else { p.pilihUlang = true; throw new Error(pesanPrinter(e1) + '\nTekan Sambungkan sekali lagi untuk memilih printer dari daftar Bluetooth.'); }
+        }
+      }
       else await kirimPrinter(p, Esc(p.lebar).tengah(1).ukuran(1, 1).ln('TES PRINTER').ukuran(0, 0).ln(p.nama).ln(S.sesi.cabang.nama + ' · ' + S.sesi.kodePerangkat).ln(waktu()).tengah(0).akhir().bytes());
       dialogPrinter();
-    } catch (er) { b.disabled = false; $('prnErr').textContent = er.message === 'perlu dipilih ulang' ? 'Tekan Sambungkan lagi lalu pilih printernya.' : er.message; }
+    } catch (er) { b.disabled = false; $('prnErr').textContent = er.message === 'perlu dipilih ulang' ? 'Tekan Sambungkan lagi lalu pilih printernya.' : pesanPrinter(er); }
   };
 }
 async function tambahPrinter() {
