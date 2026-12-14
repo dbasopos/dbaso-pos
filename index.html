@@ -275,7 +275,7 @@
 
 <script>
 'use strict';
-const VERSI_APP = '1.18 (14 Des 2026)';
+const VERSI_APP = '1.19 (14 Des 2026)';
 // =====================================================================
 // PENYIMPANAN DI TABLET (IndexedDB, kunci -> nilai)
 // =====================================================================
@@ -513,7 +513,7 @@ setInterval(() => {
 // =====================================================================
 function masukUtama() {
   tampil('lyUtama');
-  autoSambungPrinter();
+  autoSambungPrinter().then(() => { if (S.printer.some(p => !prnTersambung(p))) jadwalAutoSambung(30000); });
   if (!S.master) { tumpuk('Data produk belum ada. Tekan Sync.'); }
   gambarSemua();
   if (!S.shift) bukaShiftDialog();
@@ -1090,7 +1090,7 @@ async function prnCariJalur(dev) {
 }
 function prnPasangDev(p, dev) {
   PRN[p.id] = PRN[p.id] || { antre: Promise.resolve() };
-  if (PRN[p.id].dev !== dev) dev.addEventListener('gattserverdisconnected', () => { if (PRN[p.id]) PRN[p.id].ch = null; gambarPrinter(); });
+  if (PRN[p.id].dev !== dev) dev.addEventListener('gattserverdisconnected', () => { if (PRN[p.id]) PRN[p.id].ch = null; gambarPrinter(); jadwalAutoSambung(3000); });   // (v1.19) putus -> coba sambung lagi sendiri
   PRN[p.id].dev = dev;
 }
 // sambung: pakai perangkat yang sudah dikenal (tanpa memilih lagi); pilih = true -> tampilkan daftar Bluetooth (harus dari tombol)
@@ -1110,7 +1110,30 @@ async function sambungPrinter(p, pilih) {
   PRN[p.id].ch = j.ch; PRN[p.id].nr = j.nr;
   gambarPrinter();
 }
-async function autoSambungPrinter() { for (const p of S.printer) if (!prnTersambung(p)) { try { await sambungPrinter(p, false); } catch (e) { /* tunggu kasir tekan 🖨 */ } } gambarPrinter(); }
+// (v1.19, Ro 14 Des) printer menyambung SENDIRI tanpa tekan tombol: saat aplikasi dibuka, saat tablet bangun dari layar mati,
+// 3 detik setelah printer putus, dan tiap 30 detik selama masih ada yang putus. Tanpa daftar pilihan Bluetooth, jadi tidak butuh tombol.
+// Putus di tengah jalan: disambung lagi di semua Chrome. Setelah aplikasi DIBUKA ULANG: butuh getDevices() (flag Chrome, lihat Pengaturan printer);
+// tanpa itu tetap harus tekan 🖨 sekali per printer.
+let prnAutoJalan = false, prnAutoTimer = null;
+function prnBisaAuto() { return !!(navigator.bluetooth && navigator.bluetooth.getDevices); }
+const denganBatas = (pr, ms) => Promise.race([pr, new Promise((_, no) => setTimeout(() => no(new Error('waktu habis')), ms))]);
+async function autoSambungPrinter() {
+  if (prnAutoJalan || !navigator.bluetooth) return;
+  prnAutoJalan = true;
+  try {
+    for (const p of S.printer) {
+      if (prnTersambung(p)) continue;
+      try { await denganBatas(sambungPrinter(p, false), 12000); } catch (e) { /* printer mati / jauh: dicoba lagi nanti */ }
+    }
+  } finally { prnAutoJalan = false; gambarPrinter(); }
+}
+function jadwalAutoSambung(ms) {
+  // printer yang putus di tengah jalan bisa disambung lagi tanpa getDevices (perangkatnya masih diingat sampai aplikasi ditutup)
+  if (!navigator.bluetooth || !S.printer.length) return;
+  clearTimeout(prnAutoTimer);
+  prnAutoTimer = setTimeout(async () => { await autoSambungPrinter(); if (S.printer.some(p => !prnTersambung(p))) jadwalAutoSambung(30000); }, ms);
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') jadwalAutoSambung(1000); });
 // kirim byte ke 1 printer (berurutan per printer).
 // (7 Des, v1.13) "GATT operation failed for unknown reason": sering karena potongan 100 byte lebih besar dari batas
 // sambungan Bluetooth (MTU) atau sambungan basi setelah tablet lama diam. Sekarang: kalau gagal -> potongan diperkecil
@@ -1272,6 +1295,10 @@ function dialogPrinter() {
   if (!navigator.bluetooth) { modal('Printer', '<div class="err">Chrome di perangkat ini tidak mendukung Bluetooth. Pakai Chrome terbaru di Android.</div>', [], null, { luar: true }); return; }
   const w = peringatanPrinter();
   modal('Pengaturan printer', '<div class="hint">Diatur per tablet. Printer: nyalakan Bluetooth tablet & printer. Kalau "putus", tekan Sambungkan.</div>' +
+    (prnBisaAuto() ? '<div class="hint" style="color:var(--hijau, #1a7a3d); margin-top:4px;">✓ Sambung otomatis aktif: printer yang menyala tersambung sendiri (cek tiap 30 detik).</div>'
+      : '<div class="hint" style="color:var(--kuning); margin-top:6px;">⚠ Sambung otomatis BELUM aktif di Chrome tablet ini, jadi tiap printer harus ditekan Sambungkan setelah aplikasi dibuka ulang.<br>' +
+        'Cara mengaktifkan (sekali saja): buka Chrome, ketik <b>chrome://flags</b>, cari <b>Use the new permissions backend for Web Bluetooth</b> → <b>Enabled</b> → <b>Relaunch</b>. ' +
+        'Lalu buka aplikasi kasir dan tekan <b>Sambungkan</b> sekali di tiap printer.</div>') +
     (S.printer.length ? S.printer.map((p, i) => '<div class="opRow" style="flex-wrap:wrap;"><span class="nm"><b>' + esc(p.nama) + '</b> ' +
       (prnTersambung(p) ? '<span class="pill ok">tersambung</span>' : '<span class="pill tlk">putus</span>') +
       '<br><span class="hint">' + (p.nota ? 'Struk pembeli' + (p.salinan > 1 ? ' ×' + p.salinan : '') : 'Tanpa struk') + ' · ' +
