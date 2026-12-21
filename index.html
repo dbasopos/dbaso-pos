@@ -275,7 +275,7 @@
 
 <script>
 'use strict';
-const VERSI_APP = '1.21 (14 Des 2026)';
+const VERSI_APP = '1.23 (21 Des 2026)';
 // =====================================================================
 // PENYIMPANAN DI TABLET (IndexedDB, kunci -> nilai)
 // =====================================================================
@@ -1430,7 +1430,8 @@ $('btnPrinter').onclick = async () => {
 // =====================================================================
 // SYNC
 // =====================================================================
-async function sinkron(paksa) {
+// (v1.22) opsi.tanpaMaster: hanya kirim antrian, tidak mengunduh data master (dipakai setelah tutup kasir supaya cepat)
+async function sinkron(paksa, opsi) {
   if (!S.sesi || !S.sesi.token || S.sedangSync) return;
   if (!navigator.onLine) { S.gagalSync = 'offline'; gambarSyncAman(); return; }
   S.sedangSync = true; S.gagalSync = ''; gambarSyncAman();
@@ -1466,6 +1467,7 @@ async function sinkron(paksa) {
       if (tolak.length) tumpuk('⚠ ' + tolak.length + ' data DITOLAK server: ' + tolak[0].pesan + '\nLapor admin. Lihat di Riwayat.', 6000);
     }
     // 2) ambil data terbaru
+    if (opsi && opsi.tanpaMaster) return;
     // laporan untuk opname di Hub: keranjang yang sedang diisi / tersimpan & data belum terkirim
     const d = await api('sync', { keranjang: S.kr && S.kr.item.length ? 1 : 0, simpanan: S.simpanan.length, belum: belumTerkirim() + S.antrian.shift.length, versi: VERSI_APP });
     S.master = d; S.syncJam = waktu();
@@ -1536,7 +1538,7 @@ function dialogKas() {
       (jenis === 'BELI' ? '<label class="lbl" for="kkBarang">Barang</label><select id="kkBarang">' + beli.map(b => '<option value="' + esc(b.kode) + '">' + esc(b.nama + ' (' + b.satuan + ')') + '</option>').join('') + '</select>' +
         '<label class="lbl" for="kkJml">Jumlah</label><input id="kkJml" inputmode="decimal">' : '<div class="hint" style="margin-top:8px;">Galon, es batu, parkir, dll. Tidak menambah stok.</div>') +
       '<label class="lbl" for="kkTotal">Total uang keluar (Rp)</label><input id="kkTotal" inputmode="numeric" class="angkaBesar">' +
-      '<label class="lbl" for="kkKet">Keterangan (wajib)</label><input id="kkKet" maxlength="150" placeholder="' + (jenis === 'BELI' ? 'Contoh: thin wall habis, beli toko sebelah' : 'Contoh: beli es batu 2 bal') + '">' +
+      '<label class="lbl" for="kkKet">Keterangan ' + (jenis === 'BELI' ? '(opsional)' : '(wajib)') + '</label><input id="kkKet" maxlength="150" placeholder="' + (jenis === 'BELI' ? 'Contoh: thin wall habis, beli toko sebelah' : 'Contoh: beli es batu 2 bal') + '">' +
       (batas ? '<div class="hint" style="margin-top:6px;">Batas per kas keluar ' + rp(batas) + '. Di atas itu harus lewat pusat.</div>' : '') + '<div class="err" id="kkErr"></div>' +
       (beli.length ? '' : '<div class="hint">Belum ada barang yang boleh dibeli cabang (diatur admin di Hub).</div>');
     pasangRupiah($('kkTotal'));
@@ -1551,7 +1553,7 @@ function dialogKas() {
     }
     if (!(total > 0)) { err.textContent = 'Isi total uang keluar.'; return; }
     if (batas && total > batas) { err.textContent = 'Di atas batas ' + rp(batas) + '. Pembelian sebesar ini harus lewat pusat.'; return; }
-    if (ket.length < 3) { err.textContent = 'Keterangan wajib diisi.'; return; }
+    if (jenis !== 'BELI' && ket.length < 3) { err.textContent = 'Keterangan wajib diisi.'; return; }   // (v1.23) beli barang: boleh kosong
     const k = { id: uuid(), no: nomorBaru('K'), idShift: S.shift.id, seg: S.shift.segmen ? S.shift.segmen.no : 1, idKasir: S.kasir.id, namaKasir: S.kasir.nama, waktu: waktu(), jenis: jenis,
       kodeBarang: kode, namaBarang: nama, satuan: satuan, jumlah: jml, total: total, keterangan: ket };
     S.antrian.kasKeluar.push(k);
@@ -1823,11 +1825,17 @@ function jumlahKotak(k) { return (k || []).reduce((a, v) => a + (Number(String(v
 // (v1.15) kiriman pusat yang sudah dikirim tapi belum DITERIMA cabang (dari Sync). Barang datang tapi Terima belum ditekan
 // -> hitung stok tutup kasir hari ini lebih (+), besok setelah diterima kurang (-) = dobel.
 function kirimBelum() { return (M().kirimBelum || []); }
+// (v1.23) Hub juga mengirim nota yang belum di-acc pusat (DRAFT / MENUNGGU_CEK, tanggal <= hari ini) -> status per nota
+function kirimBelumTeks(kb) {
+  const acc = kb.filter(k => k.status === 'DRAFT' || k.status === 'MENUNGGU_CEK'), ter = kb.filter(k => !(k.status === 'DRAFT' || k.status === 'MENUNGGU_CEK'));
+  return (ter.length ? '<b>' + ter.length + ' belum diterima</b>: ' + esc(ter.map(k => k.no).join(', ')) + ' → tekan <b>Terima</b> di Hub (akun cabang).' : '') +
+    (ter.length && acc.length ? '<br>' : '') +
+    (acc.length ? '<b>' + acc.length + ' belum di-acc pusat</b>: ' + esc(acc.map(k => k.no).join(', ')) + ' → minta admin pusat cek &amp; kirim di Hub, lalu Terima.' : '');
+}
 function htmlKirimBelum() {
   const kb = kirimBelum(); if (!kb.length) return '';
-  return '<div style="margin:6px 0 8px; padding:8px 10px; border-radius:8px; background:#fff4e5; color:#92400e; font-size:13.5px;">⚠ <b>' + kb.length + ' kiriman pusat belum diterima</b>: ' +
-    esc(kb.map(k => k.no).join(', ')) + '.<br><b>Tutup kasir tidak bisa</b> sebelum kiriman ini diterima: tekan <b>Terima</b> di Hub (akun cabang), lalu Sync. ' +
-    'Kalau tidak, stok hari ini tercatat lebih dan besok kurang.</div>';
+  return '<div style="margin:6px 0 8px; padding:8px 10px; border-radius:8px; background:#fff4e5; color:#92400e; font-size:13.5px;">⚠ <b>' + kb.length + ' kiriman pusat belum selesai</b>.<br>' +
+    kirimBelumTeks(kb) + '<br><b>Tutup kasir tidak bisa</b> sebelum semuanya diterima, lalu Sync. Kalau tidak, stok hari ini tercatat lebih dan besok kurang.</div>';
 }
 async function dialogTutup() {
   if (!S.shift) { tumpuk('Kasir belum dibuka.'); return; }
@@ -1865,8 +1873,8 @@ async function dialogTutup() {
       const kb = kirimBelum();
       if (kb.length) {
         sibuk(false);
-        $('ttpErr').innerHTML = '⛔ <b>Belum bisa tutup kasir.</b> Ada ' + kb.length + ' kiriman pusat yang belum diterima: <b>' + esc(kb.map(k => k.no).join(', ')) + '</b>.<br>' +
-          'Tekan <b>Terima</b> di Hub (akun cabang) dulu, cocokkan jumlahnya, lalu tekan Tutup kasir lagi.' + (S.gagalSync ? '<br>Tablet belum tersambung (' + esc(S.gagalSync) + '): sambungkan internet supaya daftar terbaru terbaca.' : '');
+        $('ttpErr').innerHTML = '⛔ <b>Belum bisa tutup kasir.</b> Ada ' + kb.length + ' kiriman pusat yang belum selesai:<br>' + kirimBelumTeks(kb) + '<br>' +
+          'Setelah diterima &amp; jumlahnya dicocokkan, tekan Tutup kasir lagi.' + (S.gagalSync ? '<br>Tablet belum tersambung (' + esc(S.gagalSync) + '): sambungkan internet supaya daftar terbaru terbaca.' : '');
         return;
       }
       const st2 = statusStok();
@@ -1881,7 +1889,10 @@ async function dialogTutup() {
       S.antrian.shift.push({ id: S.shift.id, idKasir: S.shift.idKasir, idKasirTutup: S.kasir.id, namaKasirTutup: S.kasir.nama, buka: S.shift.buka, modal: S.shift.modal,
         tutup: waktu(), tunai: all.tunai, nonTunai: all.nonTunai, kasKeluar: all.kas, setoran: setor, jumlahTrx: all.trx.length, stok: stok, catatan: $('inCatTutup').value.trim() });
       await simpanKe('antrian');
-      await sinkron(true);
+      // (v1.22, Ro 17 Des) "tutup kas & rekap agak lama saat disimpan": dulu menunggu Sync ke-2 (kirim rekap + unduh master lagi).
+      // Sekarang layar "Kasir ditutup" & cetak laporan langsung; rekap dikirim di belakang (antrian tetap aman di tablet kalau gagal).
+      const idShiftTutup = S.shift.id;
+      kirimRekapTutup(idShiftTutup);
       const selTunai = setor - r2.seharusnya, selNon = hm.reduce((a, x) => a + x.diisi - x.sistem, 0), sel = selTunai + selNon;
       const lap = dataLapTutup(setor, $('inCatTutup').value.trim(), hm);
       try { localStorage.setItem(LAP_TUTUP, JSON.stringify(lap)); } catch (e) {}
@@ -1896,13 +1907,31 @@ async function dialogTutup() {
         '</b> · uang penjualan tunai <b>' + rp(ps.uangJual) + '</b>' + (ps.dari === 'MODAL' && ps.pakaiModal ? ' · modal terpakai ' + rp(ps.pakaiModal) : '') + (ps.dari === 'MODAL' && ps.dariJual ? ' (biaya melebihi modal ' + rp(ps.dariJual) + ' diambil dari penjualan)' : '') + '.</div>';
       modal('Kasir ditutup', '<div class="angkaBesar">' + (sel === 0 ? '✓ ' + (hm.length ? 'Total uang pas' : 'Setoran pas') : (sel > 0 ? 'Lebih ' : 'Kurang ') + rp(Math.abs(sel))) + '</div>' +
         (hm.length ? tblHM : '<div class="hint" style="text-align:center; margin-top:8px;">Setoran ' + rp(setor) + ', seharusnya ' + rp(r2.seharusnya) + '.</div>') + htmlPisah +
-        '<div class="hint" style="text-align:center; margin-top:8px;">' + (S.antrian.shift.length ? 'Rekap terkirim saat ada internet.' : 'Rekap sudah terkirim ke Hub.') + '</div>' +
+        '<div class="hint" id="kirimTutupInfo" style="text-align:center; margin-top:8px;">' + infoKirimTutup(idShiftTutup) + '</div>' +
         '<div id="cetakInfo" class="hint" style="text-align:center; margin-top:8px;">Mencetak laporan tutup kasir...</div>',
         [{ t: 'Cetak ulang laporan', c: 'ghost', f: () => cetakLapTutup(lap) }, { t: 'Selesai', f: () => { tutupModal(); bukaPin('Kasir sudah ditutup.'); } }], () => bukaPin('Kasir sudah ditutup.'));
       cetakLapTutup(lap);
     } }]);
   pasangSelisih($('inSetor'), $('selisih'), r.seharusnya);
   document.querySelectorAll('.inHM').forEach(x => pasangRupiah(x));
+}
+// (v1.22) kirim rekap tutup kasir di belakang layar
+function infoKirimTutup(id) {
+  if (!S.antrian.shift.some(x => x.id === id)) return '✓ Rekap sudah terkirim ke Hub.';
+  return S.kirimTutupJalan ? '⏳ Mengirim rekap ke Hub...' : '⚠ Rekap belum terkirim' + (S.gagalSync ? ' (' + esc(S.gagalSync) + ')' : '') + '. Terkirim otomatis saat ada internet.';
+}
+async function kirimRekapTutup(id) {
+  S.kirimTutupJalan = true;
+  const tulis = () => { const el = $('kirimTutupInfo'); if (el) el.innerHTML = infoKirimTutup(id); };
+  try {
+    let tunggu = 0;
+    for (let i = 0; i < 3 && S.antrian.shift.some(x => x.id === id); i++) {
+      if (S.sedangSync && tunggu++ < 40) { await new Promise(r => setTimeout(r, 1500)); i--; continue; }   // Sync lain sedang jalan (maks ±60 dtk): tunggu
+      await sinkron(false, { tanpaMaster: true });
+      if (S.antrian.shift.some(x => x.id === id)) await new Promise(r => setTimeout(r, 3000));
+    }
+  } finally { S.kirimTutupJalan = false; tulis(); }
+  setTimeout(() => sinkron(), 2000);   // data master diperbarui belakangan, tanpa ditunggu
 }
 // (v1.18, Ro 14 Des) biaya (kas keluar) cabang diambil dari uang MODAL atau uang PENJUALAN, diatur admin pusat per cabang (Sync d.biayaDari).
 // Total laci & selisih TIDAK berubah; yang dipisah hanya: sisa modal vs uang penjualan tunai.
