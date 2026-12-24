@@ -275,7 +275,7 @@
 
 <script>
 'use strict';
-const VERSI_APP = '1.23 (21 Des 2026)';
+const VERSI_APP = '1.24 (24 Des 2026)';
 // =====================================================================
 // PENYIMPANAN DI TABLET (IndexedDB, kunci -> nilai)
 // =====================================================================
@@ -1854,13 +1854,14 @@ async function dialogTutup() {
     htmlRekapSeg(r, S.shift.segmen.no === 1 ? 'Modal awal' : 'Uang awal (dari serah terima)') +
     (S.shift.segmen.no > 1 ? '<div class="hint">Seluruh hari: ' + rAll.trx.length + ' transaksi.</div>' : '') +
     (daftarHitung().length ? '<div class="hint" style="color:var(--hijau); margin-top:6px;">✓ Hitung stok harian lengkap (' + daftarHitung().length + ' barang)</div>' : '') +
-    '<label class="lbl" for="inSetor">Uang tunai dihitung (setoran)</label><input id="inSetor" inputmode="numeric" class="angkaBesar">' +
+    '<label class="lbl" for="inSetor">Semua uang di laci, termasuk modal</label><input id="inSetor" inputmode="numeric" class="angkaBesar">' +   // (v1.24) dulu "setoran": kasir mengetik tanpa sisa modal
+    '<div class="hint" style="margin-top:4px;">Hitung semua uang tunai yang ada sekarang. Sisa modal jangan dipisah.</div>' +
     metodeHitung().map((m, i) => '<label class="lbl" for="inHM' + i + '">Total ' + esc(m.nama) + ' sejak buka kasir jam ' + esc(String(S.shift.buka).slice(11, 16)) + ' (lihat aplikasi / struk mesin)</label>' +
       '<input id="inHM' + i + '" class="inHM angkaBesar" data-k="' + esc(m.kode) + '" inputmode="numeric">').join('') +
     '<div class="angkaBesar" id="selisih" style="font-size:18px; margin-top:8px;"></div>' +
     '<label class="lbl" for="inCatTutup">Catatan (opsional)</label><input id="inCatTutup" maxlength="200"><div class="err" id="ttpErr"></div>',
     [{ t: 'Batal', c: 'ghost', f: tutupModal }, { t: 'Tutup kasir', c: 'merah', id: 'btnTutupKasir', f: async () => {
-      if ($('inSetor').value === '') { $('ttpErr').textContent = 'Isi uang tunai yang dihitung.'; return; }
+      if ($('inSetor').value === '') { $('ttpErr').textContent = 'Isi semua uang di laci, termasuk modal.'; return; }
       const kosongHM = Array.from(document.querySelectorAll('.inHM')).filter(x => x.value === '');
       if (kosongHM.length) { $('ttpErr').textContent = 'Isi juga total ' + kosongHM.map(x => namaMetode(x.dataset.k)).join(', ') + ' (isi 0 kalau tidak ada).'; return; }
       const isiHM = Array.from(document.querySelectorAll('.inHM')).map(x => ({ kode: x.dataset.k, diisi: nilaiRupiah(x) }));
@@ -1980,6 +1981,15 @@ function dataLapTutup(setor, catatan, hm) {
     hm: (hm || []).map(x => ({ nama: x.nama, sistem: x.sistem, diisi: x.diisi })),
     pisah: pisahUang(sh.modal, all.tunai, all.kas, biayaDari()) };
 }
+function grupKas(kas) {
+  const nama = []; kas.forEach(k => { if (nama.indexOf(k.kasir) < 0) nama.push(k.kasir); });
+  const out = [];
+  nama.forEach(n => [true, false].forEach(beli => {
+    const isi = kas.filter(k => k.kasir === n && (k.jenis === 'BELI') === beli);
+    if (isi.length) out.push({ judul: n + ' - ' + (beli ? 'beli barang' : 'biaya lain'), isi: isi, total: isi.reduce((a, k) => a + k.total, 0) });
+  }));
+  return out;
+}
 function bytesLapTutup(d, p) {
   const e = Esc(p.lebar), G = () => e.ln('='.repeat(e.L));
   const selTeks = v => v === 0 ? 'PAS' : (v > 0 ? 'LEBIH ' : 'KURANG ') + angkaRp(Math.abs(v));
@@ -2004,7 +2014,12 @@ function bytesLapTutup(d, p) {
   if (d.kasir.length > 1) { G(); e.ln('Per kasir:'); d.kasir.forEach(k => e.baris(' ' + k.nama + (k.jam ? ' ' + k.jam : '') + ' (' + k.n + ')', angkaRp(k.rp))); }
   G(); e.tengah(1).ln('PENGELUARAN (KAS KELUAR)').tengah(0).garis();
   if (!d.kas.length) e.ln('Tidak ada pengeluaran.');
-  d.kas.forEach(k => { e.baris(k.jam + ' ' + k.nama, angkaRp(k.total)); e.sisip(k.kasir + ' - ' + (k.jenis === 'BELI' ? 'beli barang' : 'biaya lain') + (k.ket ? ': ' + k.ket : ''), '      '); });
+  grupKas(d.kas).forEach((g, i) => {   // (v1.24, Ro 24 Des) dikelompokkan per kasir: beli barang dulu, lalu biaya lain, masing-masing ada jumlahnya
+    if (i) e.ln('');
+    e.tebal(1).ln(g.judul).tebal(0);
+    g.isi.forEach(k => { e.baris(k.jam + ' ' + k.nama, angkaRp(k.total), '      '); if (k.ket) e.sisip(k.ket, '      '); });
+    e.baris('Jumlah (' + g.isi.length + ')', angkaRp(g.total));
+  });
   e.garis().tebal(1).baris('TOTAL PENGELUARAN', angkaRp(d.kasTotal)).tebal(0);
   G(); e.tengah(1).ln('UANG TUNAI DI LACI').tengah(0).garis();
   e.baris('Modal awal', angkaRp(d.modal)).baris('+ Penjualan tunai', angkaRp(d.tunai)).baris('- Pengeluaran', angkaRp(d.kasTotal));
