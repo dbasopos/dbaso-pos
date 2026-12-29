@@ -260,7 +260,7 @@
     <button class="itm" data-m="masak" id="mnMasak" style="display:none;">🍚 Masak<small>Catat masak di cabang (mis. beras jadi nasi)</small></button>
     <button class="itm" data-m="tutup">🔒 Rekap Kas &amp; Tutup Kasir</button>
     <button class="itm" data-m="lapTutup">🧾 Cetak Ulang Laporan Tutup<small>Laporan tutup kasir terakhir</small></button>
-    <button class="itm" data-m="tampilan">🎨 Atur Tampilan<small>Urutan kategori, urutan produk, sembunyikan produk</small></button>
+    <button class="itm" data-m="tampilan">🎨 Atur Tampilan<small>Urutan kategori, urutan produk, sembunyikan produk. Kategori kosong tersembunyi sendiri</small></button>
     <button class="itm" data-m="printer">🖨 Pengaturan Printer<small>Struk pembeli & tiket dapur (Bluetooth)</small></button>
     <button class="itm" data-m="stok">📦 Hitung Stok Harian<small>Wajib sebelum tutup kasir</small></button>
     <button class="itm" data-m="serah">🤝 Serah Terima Kasir<small>Ganti orang: hitung uang laci</small></button>
@@ -275,7 +275,7 @@
 
 <script>
 'use strict';
-const VERSI_APP = '1.24 (24 Des 2026)';
+const VERSI_APP = '1.25 (29 Des 2026)';
 // =====================================================================
 // PENYIMPANAN DI TABLET (IndexedDB, kunci -> nilai)
 // =====================================================================
@@ -629,8 +629,13 @@ function kategoriUrut() {
   const pos = {}; urut.forEach((k, i) => { pos[k] = i; });
   return M().kategori.slice().sort((a, b) => (pos[a.kode] ?? 999) - (pos[b.kode] ?? 999));
 }
+function kategoriIsi() {   // (v1.25, Ro 29 Des) kategori tanpa produk yang tampil di cabang ini tidak digambar; muncul sendiri begitu ada isinya (setelah Sync)
+  const smb = tampilanData().sembunyi || [], ada = {};
+  M().produk.forEach(p => { if (p.tampil && smb.indexOf(p.kode) < 0) ada[p.kategori] = true; });
+  return kategoriUrut().filter(k => ada[k.kode]);
+}
 function gambarKategori() {
-  const kat = kategoriUrut();
+  const kat = kategoriIsi();
   if (!S.katAktif || (S.katAktif !== '*' && !kat.some(k => k.kode === S.katAktif))) S.katAktif = '*';
   $('kat').innerHTML = '<button data-k="*" class="' + (S.katAktif === '*' ? 'on' : '') + '">Semua</button>' +
     kat.map(k => '<button data-k="' + esc(k.kode) + '" class="' + (S.katAktif === k.kode ? 'on' : '') + '">' + esc(k.nama) + '</button>').join('');
