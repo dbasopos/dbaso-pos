@@ -275,7 +275,7 @@
 
 <script>
 'use strict';
-const VERSI_APP = '1.25 (29 Des 2026)';
+const VERSI_APP = '1.26 (31 Des 2026)';
 // =====================================================================
 // PENYIMPANAN DI TABLET (IndexedDB, kunci -> nilai)
 // =====================================================================
@@ -308,6 +308,7 @@ const S = {
   riwayat: [],       // transaksi perangkat ini (terbaru dulu, maks 600)
   kasLokal: [],      // kas keluar perangkat ini (maks 300)
   simpanan: [],      // keranjang tersimpan
+  riwayatKunci: null,   // (v1.26) { kunci, sampai, terima, oleh } kunci Riwayat Transaksi cabang ini (diatur di Hub)
   seq: {},           // nomor urut per tanggal
   kr: null,          // keranjang aktif
   katAktif: '',
@@ -317,7 +318,7 @@ const S = {
 };
 const simpanKe = (k) => DB.set(k, S[k]);
 async function muatSemua() {
-  for (const k of ['sesi', 'master', 'syncJam', 'shift', 'antrian', 'riwayat', 'kasLokal', 'masakLokal', 'simpanan', 'seq', 'stokDraft', 'printer']) {
+  for (const k of ['sesi', 'master', 'syncJam', 'shift', 'antrian', 'riwayat', 'kasLokal', 'masakLokal', 'simpanan', 'seq', 'stokDraft', 'printer', 'riwayatKunci']) {
     const v = await DB.get(k);
     if (v !== undefined) S[k] = v;
   }
@@ -350,9 +351,10 @@ function sedangDi(id) { return $(id).classList.contains('on'); }
 
 // ---------- modal umum ----------
 let mOnTutup = null, mLuar = false, mSibuk = false;
+let mRiwayat = false;   // (v1.26) kotak yang terbuka = layar riwayat (daftar / isi / cetak ulang nota lama)
 // opsi.luar = true: tekan di luar kotak menutup (hanya untuk daftar/pilihan). Selain itu kotak hanya tertutup lewat tombolnya.
 function modal(judul, isiHtml, tombol, onTutup, opsi) {
-  mLuar = !!(opsi && opsi.luar); sibuk(false);
+  mLuar = !!(opsi && opsi.luar); mRiwayat = false; sibuk(false);
   document.querySelector('#modal .mBox').style.maxWidth = opsi && opsi.lebar ? opsi.lebar + 'px' : '';
   $('mJudul').textContent = judul; $('mIsi').innerHTML = isiHtml;
   const k = $('mKaki'); k.innerHTML = '';
@@ -364,7 +366,7 @@ function modal(judul, isiHtml, tombol, onTutup, opsi) {
   mOnTutup = onTutup || null;
   $('modal').classList.add('on'); $('mIsi').scrollTop = 0;
 }
-function tutupModal() { if (mSibuk) return; $('modal').classList.remove('on'); const f = mOnTutup; mOnTutup = null; if (f) f(); }
+function tutupModal() { if (mSibuk) return; mRiwayat = false; $('modal').classList.remove('on'); const f = mOnTutup; mOnTutup = null; if (f) f(); }
 // sedang memproses (kirim, tutup kasir): semua tombol & tanda × dimatikan, kotak tidak bisa ditutup
 function sibuk(on, teks) {
   mSibuk = !!on;
@@ -429,8 +431,8 @@ $('btnPasang').onclick = async () => {
       return;
     }
     if (lama && lama.cabang && lama.cabang.kode !== r.cabang.kode) {   // ganti cabang: buang data cabang lama
-      S.riwayat = []; S.kasLokal = []; S.masakLokal = []; S.simpanan = []; S.shift = null; S.kr = krBaru(); S.master = null;
-      await Promise.all(['riwayat', 'kasLokal', 'masakLokal', 'simpanan', 'shift', 'master'].map(simpanKe)); await simpanKr();
+      S.riwayat = []; S.kasLokal = []; S.masakLokal = []; S.simpanan = []; S.shift = null; S.kr = krBaru(); S.master = null; S.riwayatKunci = null;
+      await Promise.all(['riwayat', 'kasLokal', 'masakLokal', 'simpanan', 'shift', 'master', 'riwayatKunci'].map(simpanKe)); await simpanKr();
     }
     S.sesi = { server: server, token: r.token, idPerangkat: r.idPerangkat, kodePerangkat: r.kodePerangkat, cabang: r.cabang, akun: r.akun,
       namaPerangkat: $('inNamaDev').value.trim() || 'Tablet kasir' };
@@ -461,7 +463,7 @@ let pinIsi = '';
 })();
 function bukaPin(pesan) {
   S.kasir = null; pinIsi = '';
-  mOnTutup = null; sibuk(false); $('modal').classList.remove('on'); $('menu').classList.remove('on'); tutupKrHp();
+  mOnTutup = null; mRiwayat = false; sibuk(false); $('modal').classList.remove('on'); $('menu').classList.remove('on'); tutupKrHp();
   tampil('lyPin');
   $('pinCab').textContent = S.sesi.cabang.nama + ' · ' + S.sesi.kodePerangkat + (S.shift && S.shift.segmen ? ' · kasir aktif: ' + S.shift.segmen.nama : '');
   const n = ((S.master && S.master.kasir) || []).length;
@@ -1104,10 +1106,12 @@ function ringkasOpsi(opsi) { const c = {}; opsi.forEach(o => { c[o.nama] = (c[o.
 function namaMetode(k) { const m = M().metode.find(x => x.kode === k); return m ? m.nama : k; }
 function pillStatus(s, pesan) { if (s === 'BATAL') return '<span class="pill tlk">dibatalkan admin</span>'; return s === 'TERKIRIM' ? '<span class="pill ok">terkirim</span>' : s === 'DITOLAK' ? '<span class="pill tlk" title="' + esc(pesan || '') + '">ditolak server</span>' : '<span class="pill blm">belum terkirim</span>'; }
 function tampilStruk(t, baru) {
+  if (!baru && riwayatTerkunci()) { dialogRiwayatKunci(); return; }
   modal(baru ? 'Transaksi selesai' : 'Transaksi ' + t.no, (baru && t.metode === 'TUNAI' ? '<div class="angkaBesar" style="color:var(--hijau); margin-bottom:10px;">Kembali ' + rp(t.kembali) + '</div>' : '') +
     htmlStruk(t) + '<div style="margin-top:8px;">' + pillStatus(t.status, t.pesan) + (t.pesan ? '<div class="err">' + esc(t.pesan) + '</div>' : '') + '</div>' +
     '<div id="cetakInfo" class="hint" style="margin-top:8px;"></div>',
-    [{ t: '🖨 Cetak ulang', c: 'ghost', f: () => dialogCetakUlang(t) }, { t: baru ? 'Transaksi baru' : 'Tutup', c: baru ? 'hijau' : '', f: tutupModal }]);
+    [{ t: '🖨 Cetak ulang', c: 'ghost', f: () => dialogCetakUlang(t, baru) }, { t: baru ? 'Transaksi baru' : 'Tutup', c: baru ? 'hijau' : '', f: tutupModal }]);
+  mRiwayat = !baru;
 }
 
 // =====================================================================
@@ -1336,10 +1340,12 @@ async function cetakTransaksi(t, jenis) {
     tumpuk('⚠ Struk tidak tercetak: ' + gagal.join(', ') + '. Transaksi tetap tersimpan.', 5000);
   } else if (el) el.textContent = '✓ Tercetak';
 }
-function dialogCetakUlang(t) {
+function dialogCetakUlang(t, baru) {   // baru = nota yang baru saja dibayar: tidak perlu izin
+  if (!baru && riwayatTerkunci()) { dialogRiwayatKunci(); return; }
   modal('Cetak ulang ' + t.no, '<div class="pilih"><button data-j="semua">Struk + tiket dapur</button><button data-j="nota">Struk pembeli saja</button><button data-j="tiket">Tiket dapur saja</button></div><div id="cetakInfo" class="hint" style="margin-top:10px;"></div>',
     [{ t: 'Tutup', c: 'ghost', f: tutupModal }], null, { luar: true });
-  $('mIsi').onclick = async e => { const b = e.target.closest('button[data-j]'); if (!b) return; $('cetakInfo').textContent = 'Mencetak...'; await cetakTransaksi(t, b.dataset.j); };
+  mRiwayat = !baru;
+  $('mIsi').onclick = async e => { const b = e.target.closest('button[data-j]'); if (!b) return; if (!baru && riwayatTerkunci()) { dialogRiwayatKunci('Izin sudah habis atau ditutup admin.'); return; } $('cetakInfo').textContent = 'Mencetak...'; await cetakTransaksi(t, b.dataset.j); };
 }
 
 // ---- pengaturan printer (per perangkat, tersimpan di tablet) ----
@@ -1474,12 +1480,13 @@ async function sinkron(paksa, opsi) {
     // 2) ambil data terbaru
     if (opsi && opsi.tanpaMaster) return;
     // laporan untuk opname di Hub: keranjang yang sedang diisi / tersimpan & data belum terkirim
+    const rkTadi = S.riwayatKunci;   // kalau "Cek izin" menjawab lebih dulu, balasan sync ini sudah usang untuk kunci riwayat
     const d = await api('sync', { keranjang: S.kr && S.kr.item.length ? 1 : 0, simpanan: S.simpanan.length, belum: belumTerkirim() + S.antrian.shift.length, versi: VERSI_APP });
-    S.master = d; S.syncJam = waktu();
+    S.master = d; S.syncJam = waktu(); if (S.riwayatKunci === rkTadi) terapkanKunciRiwayat(d.riwayat);
     const batal = {}; (d.batal || []).forEach(b => { batal[b.id] = b; });
     let baruBatal = 0;
     S.riwayat.forEach(t => { const b = batal[t.id]; if (b && t.status !== 'BATAL') { t.status = 'BATAL'; t.pesan = 'Dibatalkan admin (' + b.oleh + '): ' + b.alasan; baruBatal++; } });
-    await Promise.all([simpanKe('master'), simpanKe('syncJam'), simpanKe('riwayat')]);
+    await Promise.all([simpanKe('master'), simpanKe('syncJam'), simpanKe('riwayat'), simpanKe('riwayatKunci')]);
     if (baruBatal) tumpuk(baruBatal + ' transaksi dibatalkan admin. Lihat di Riwayat.', 5000);
     if (S.kasir && !d.kasir.some(k => k.id === S.kasir.id)) { S.sedangSync = false; bukaPin('Kasir ' + S.kasir.nama + ' sudah tidak aktif di cabang ini.'); return; }
   } catch (e) {
@@ -1521,15 +1528,70 @@ function menuAksi(m) {
   else if (m === 'stok') dialogStokHarian();
   else if (m === 'keluar') keluarPerangkat();
 }
+// ---------- (v1.26) kunci Riwayat Transaksi ----------
+// Server mengirim SISA waktu, jadi jam tablet yang salah tidak berpengaruh. r kosong (server lama / gagal dibaca) = status tetap.
+// Server yang tidak mengenal aksi cekRiwayat (Hub dikembalikan ke versi lama) melepas status di cekIzinRiwayat.
+function terapkanKunciRiwayat(r) {
+  if (!r) return;
+  const n = Date.now();
+  S.riwayatKunci = { kunci: !!r.kunci, sampai: n + Math.max(0, Number(r.sisaMs) || 0), terima: n, lihat: n, oleh: String(r.oleh || '') };
+}
+// Jam tablet dimundurkan = terkunci. Sekali habis tetap habis (memutar jam bolak-balik tidak membuka lagi).
+function riwayatTerkunci() {
+  const k = S.riwayatKunci;
+  if (!k || !k.kunci) return false;
+  const n = Date.now();
+  if (n >= Math.max(k.terima, k.lihat || 0) - 60000 && n < k.sampai) { k.lihat = Math.max(k.lihat || 0, n); return false; }
+  if (k.sampai) { k.sampai = 0; simpanKe('riwayatKunci'); }
+  return true;
+}
+function dialogRiwayatKunci(pesan) {
+  const n = belumTerkirim();
+  modal('Riwayat terkunci', '<div>Minta admin membuka izin 10 menit untuk perangkat <b>' + esc(S.sesi.kodePerangkat) + '</b>, lalu tekan <b>Cek izin</b>.</div>' +
+    (n ? '<div class="hint" style="margin-top:6px;">' + n + ' data belum terkirim.</div>' : '') + '<div class="err" id="rkPesan">' + esc(pesan || '') + '</div>',
+    [{ t: 'Tutup', c: 'ghost', f: tutupModal }, { t: 'Cek izin', id: 'btnCekIzin', f: cekIzinRiwayat }], null, { luar: true });
+  $('mIsi').onclick = null;
+}
+async function cekIzinRiwayat() {
+  const btn = $('btnCekIzin'); if (!btn || btn.disabled) return;
+  const masih = () => $('btnCekIzin') === btn && $('modal').classList.contains('on');   // kotak belum ditutup / diganti
+  btn.disabled = true; $('rkPesan').textContent = 'Memeriksa...';
+  let pesan = 'Belum dibuka admin.';
+  try {
+    const r = await api('cekRiwayat');
+    terapkanKunciRiwayat(r.riwayat); await simpanKe('riwayatKunci');
+    if (!masih()) return;
+    if (!riwayatTerkunci()) { dialogRiwayat(); return; }
+  } catch (e) {
+    if (/Aksi "cekRiwayat" tidak dikenal/.test(e.message)) {   // Hub dikembalikan ke versi tanpa kunci: jangan terkunci selamanya
+      S.riwayatKunci = null; await simpanKe('riwayatKunci');
+      if (masih()) dialogRiwayat();
+      return;
+    }
+    pesan = e.offline ? e.message + ' Cek izin butuh internet.' : e.message;
+  }
+  if (!masih()) return;
+  $('rkPesan').textContent = pesan; btn.disabled = false;
+}
+// waktu izin habis / izin ditutup admin saat layar riwayat masih terbuka. Kotak lain (bayar, tutup kasir, struk baru) tidak disentuh.
+function periksaRiwayatTerbuka() {
+  const terkunci = riwayatTerkunci();   // selalu, juga saat kotak tertutup: izin yang habis langsung dicatat habis
+  if (terkunci && mRiwayat && !mSibuk && $('modal').classList.contains('on')) dialogRiwayatKunci('Izin sudah habis atau ditutup admin.');
+}
+setInterval(periksaRiwayatTerbuka, 5000);
 function dialogRiwayat() {
+  if (riwayatTerkunci()) { dialogRiwayatKunci(); return; }
+  const k = S.riwayatKunci, sampai = k && k.kunci ? new Date(k.sampai) : null;
   const hariIni = waktu().slice(0, 10);
   const list = S.riwayat.filter(t => t.waktu.slice(0, 10) === hariIni || (t.status !== 'TERKIRIM' && t.status !== 'BATAL'));
   const sah = list.filter(t => t.waktu.slice(0, 10) === hariIni && t.status !== 'BATAL');
   const nBatal = list.filter(t => t.status === 'BATAL').length;
-  modal('Riwayat transaksi', '<div class="hint" style="margin-bottom:8px;">Hari ini: ' + sah.length + ' transaksi, ' + rp(sah.reduce((a, t) => a + t.total, 0)) +
+  modal('Riwayat transaksi', (sampai ? '<div class="hint" style="margin-bottom:8px; color:var(--kuning); font-weight:700;">Izin dari ' + esc(k.oleh) + ' sampai ' + p2(sampai.getHours()) + ':' + p2(sampai.getMinutes()) + '</div>' : '') +
+    '<div class="hint" style="margin-bottom:8px;">Hari ini: ' + sah.length + ' transaksi, ' + rp(sah.reduce((a, t) => a + t.total, 0)) +
     (nBatal ? ' (tanpa ' + nBatal + ' yang dibatalkan admin)' : '') + '. Data lebih lama ada di Hub.</div>' +
     (list.length ? list.map((t, i) => '<button class="brs' + (t.status === 'BATAL' ? ' tolak' : '') + '" data-r="' + S.riwayat.indexOf(t) + '"><span class="n"><b>' + esc(t.no) + '</b><small>' + esc(t.waktu.slice(11, 16) + ' · ' + namaTipe(t.tipe) + ' · ' + namaMetode(t.metode) + ' · ' + t.namaKasir) + '</small>' +
       pillStatus(t.status, t.pesan) + '</span><span class="r">' + rp(t.total) + '</span></button>').join('') : '<div class="kosongInfo">Belum ada transaksi hari ini.</div>'), [], null, { luar: true });
+  mRiwayat = true;
   $('mIsi').onclick = e => { const b = e.target.closest('[data-r]'); if (!b) return; tampilStruk(S.riwayat[Number(b.dataset.r)], false); };
 }
 // ---------- kas keluar ----------
