@@ -275,7 +275,7 @@
 
 <script>
 'use strict';
-const VERSI_APP = '1.26 (31 Des 2026)';
+const VERSI_APP = '1.27 (2 Jan 2027)';
 // =====================================================================
 // PENYIMPANAN DI TABLET (IndexedDB, kunci -> nilai)
 // =====================================================================
@@ -1129,18 +1129,47 @@ function gambarPrinter() {
   b.className = !n ? '' : putus ? 'putus' : 'ok';
   b.textContent = !n ? '🖨' : putus ? '🖨 ' + putus + ' putus' : '🖨 ✓';
 }
-async function prnCariJalur(dev) {
-  const gatt = await dev.gatt.connect();
+// (v1.27) batas waktu untuk semua operasi Bluetooth: tanpa ini 1 operasi yang tidak pernah dijawab menahan semua cetakan berikutnya
+const denganBatas = (pr, ms, pesan) => { let t; return Promise.race([pr, new Promise((_, no) => { t = setTimeout(() => no(new Error(pesan || 'waktu habis')), ms); })]).finally(() => clearTimeout(t)); };
+const PRN_BATAS_SAMBUNG = 20000, PRN_BATAS_CARI = 12000, PRN_BATAS_TULIS = 10000, PRN_BATAS_GANTUNG = 60000;
+function prnX(p) { return PRN[p.id] = PRN[p.id] || { antre: Promise.resolve() }; }
+// (v1.27) catatan gangguan printer di tablet ini (maks 60 baris), dilihat di Pengaturan printer
+const PRN_LOG = 'dbasoPrinterLog';
+function bacaLogPrinter() { try { const l = JSON.parse(localStorage.getItem(PRN_LOG) || '[]'); return Array.isArray(l) ? l : []; } catch (e) { return []; } }
+function catatPrinter(p, pesan) {
+  try {
+    const l = bacaLogPrinter(), a = l[l.length - 1], w = waktu();
+    if (a && a.p === p.nama && a.m === pesan) { a.n = (a.n || 1) + 1; a.s = w; } else l.push({ w: w, p: p.nama, m: pesan });
+    localStorage.setItem(PRN_LOG, JSON.stringify(l.slice(-60)));
+  } catch (e) { /* catatan tidak boleh mengganggu cetak */ }
+}
+async function prnCariJalur(gatt) {
   for (const uuid of PRN_LAYANAN) {
-    let svc; try { svc = await gatt.getPrimaryService(uuid); } catch (e) { continue; }
+    let svc; try { svc = await gatt.getPrimaryService(uuid); } catch (e) { if (!gatt.connected) throw e; continue; }
     for (const ch of await svc.getCharacteristics()) if (ch.properties.write || ch.properties.writeWithoutResponse) return { ch: ch, nr: !!ch.properties.writeWithoutResponse };
   }
   throw new Error('Printer tidak punya jalur cetak yang dikenal.');
 }
+function prnPutuskan(dev) { try { if (dev && dev.gatt) dev.gatt.disconnect(); } catch (e) { /* memang sudah putus */ } }
+// (v1.27) paling banyak 1 connect() per printer. Yang belum dijawab dipakai lagi, tidak ditumpuk; dibuang kalau sudah > 60 detik.
+function prnConnect(p, dev) {
+  const x = prnX(p), g = x.gantung;
+  if (g && g.dev === dev && Date.now() - g.mulai < PRN_BATAS_GANTUNG) return g.janji;
+  const baru = { dev: dev, mulai: Date.now(), janji: null };
+  const lepas = () => { if (x.gantung === baru) x.gantung = null; };
+  baru.janji = Promise.resolve(dev.gatt.connect());
+  baru.janji.then(() => { lepas(); if (x.dev === dev && !x.sambung && !x.ch) jadwalAutoSambung(1000); }, lepas);   // dijawab terlambat: lanjutkan sendiri
+  x.gantung = baru;
+  return baru.janji;
+}
 function prnPasangDev(p, dev) {
-  PRN[p.id] = PRN[p.id] || { antre: Promise.resolve() };
-  if (PRN[p.id].dev !== dev) dev.addEventListener('gattserverdisconnected', () => { if (PRN[p.id]) PRN[p.id].ch = null; gambarPrinter(); jadwalAutoSambung(3000); });   // (v1.19) putus -> coba sambung lagi sendiri
-  PRN[p.id].dev = dev;
+  const x = prnX(p);
+  if (x.dev !== dev) dev.addEventListener('gattserverdisconnected', () => {   // (v1.19) putus -> coba sambung lagi sendiri
+    if (PRN[p.id] !== x || x.dev !== dev) return;
+    const tadi = !!x.ch; x.ch = null; gambarPrinter();
+    if (tadi) { catatPrinter(p, 'Sambungan putus'); prnGagalOto = 0; jadwalAutoSambung(3000); }
+  });
+  x.dev = dev;
 }
 // sambung: pakai perangkat yang sudah dikenal (tanpa memilih lagi); pilih = true -> tampilkan daftar Bluetooth (harus dari tombol)
 // (v1.21, Ro 14 Des) setelah aplikasi ditutup & dibuka lagi, printer dari getDevices() belum "dikenal" Bluetooth tablet ->
@@ -1158,49 +1187,79 @@ function tungguIklan(dev, ms) {
 }
 function pesanPrinter(e) {
   const m = (e && e.message) || String(e);
-  return /no longer in range|out of range|not in range/i.test(m) ? 'Printer tidak terdeteksi: pastikan printer MENYALA, dekat tablet, dan tidak sedang tersambung ke HP/tablet lain.' : m;
+  return /no longer in range|out of range|not in range/i.test(m) ? 'Printer tidak terdeteksi: pastikan printer MENYALA, dekat tablet, dan tidak sedang tersambung ke HP/tablet lain.'
+    : /^Sambungan Bluetooth ke printer/.test(m) ? m : /GATT|Connection (Error|attempt)|tidak menjawab|sambungan putus/i.test(m) ? 'Sambungan Bluetooth ke printer terganggu (' + m.replace(/\.$/, '') + ').' : m;
 }
+// (v1.27) hanya SATU proses sambung per printer: cetak & sambung otomatis yang bersamaan ikut proses yang sama, tidak bertabrakan.
+// pilih: false = otomatis / cetak, 'segar' = tombol Sambungkan (putuskan dulu, mulai dari nol), true / 'ulang' = daftar Bluetooth.
 async function sambungPrinter(p, pilih) {
   if (!navigator.bluetooth) throw new Error('Chrome ini tidak mendukung Bluetooth.');
-  let dev = pilih === 'ulang' ? null : PRN[p.id] && PRN[p.id].dev, dariDaftar = false;
-  if (!dev && !pilih && navigator.bluetooth.getDevices) { try { dev = (await navigator.bluetooth.getDevices()).find(d => d.id === p.devId); dariDaftar = !!dev; } catch (e) { /* tidak didukung */ } }
-  if (dariDaftar || (dev && !(PRN[p.id] && PRN[p.id].pernah))) await tungguIklan(dev, 10000);
-  if (!dev) {
-    if (!pilih) throw new Error('perlu dipilih ulang');
-    dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: PRN_LAYANAN });
-    const dobel = S.printer.find(q => q !== p && q.id !== p.id && q.devId && q.devId === dev.id);   // (v1.13) 1 printer fisik tidak boleh dipakai 2 pengaturan
+  const x = prnX(p);
+  if (!pilih && x.sambung) return x.sambung;
+  let dipilih = null;
+  if (pilih && pilih !== 'segar') {
+    try { dipilih = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: PRN_LAYANAN }); }
+    catch (e) { catatPrinter(p, 'Daftar Bluetooth ditutup tanpa memilih'); throw e && e.name === 'NotFoundError' ? new Error(PRN_LANGKAH) : e; }
+    const dobel = S.printer.find(q => q !== p && q.id !== p.id && q.devId && q.devId === dipilih.id);   // (v1.13) 1 printer fisik tidak boleh dipakai 2 pengaturan
     if (dobel) throw new Error('Printer Bluetooth ini sudah dipakai untuk "' + dobel.nama + '". Pilih printer yang satunya (nyalakan printer itu dulu).');
-    p.devId = dev.id; if (!p.nama || p.nama === 'Printer') p.nama = dev.name || 'Printer'; await simpanKe('printer');
+    p.devId = dipilih.id; if (!p.nama || p.nama === 'Printer') p.nama = dipilih.name || 'Printer'; await simpanKe('printer');
   }
-  prnPasangDev(p, dev);
-  let j; try { j = await prnCariJalur(dev); } catch (e) { throw new Error(pesanPrinter(e)); }
-  PRN[p.id].ch = j.ch; PRN[p.id].nr = j.nr; PRN[p.id].pernah = true; p.pilihUlang = false;
-  gambarPrinter();
+  const sebelum = x.sambung;
+  const kerja = (async () => {
+    if (sebelum) await sebelum.catch(() => {});      // proses lama selesai dulu (selalu ada batas waktunya)
+    if (pilih) { x.ch = null; x.gantung = null; prnPutuskan(x.dev); await tunggu(400); }
+    await prnSambungInti(p, dipilih);
+  })();
+  x.sambung = kerja;
+  try { await kerja; prnGagalOto = 0; catatPrinter(p, 'Tersambung'); }
+  catch (e) { if (e.message !== 'perlu dipilih ulang') catatPrinter(p, 'Gagal sambung: ' + (e.asli || e.message)); throw e; }
+  finally { if (x.sambung === kerja) x.sambung = null; gambarPrinter(); }
+}
+const PRN_LANGKAH = 'Printer belum dipilih. Kalau daftarnya kosong / berputar terus:\n1. Printer menyala & tidak tersambung ke HP/tablet lain.\n2. Lokasi (GPS) tablet menyala.\n' +
+  '3. Matikan Bluetooth tablet, tunggu 10 detik, nyalakan lagi.\n4. Tutup aplikasi kasir DAN Chrome, buka lagi.\n5. Kalau masih kosong: restart tablet.\nJANGAN hapus data Chrome / copot aplikasi kasir.';
+async function prnSambungInti(p, dipilih) {
+  const x = prnX(p);
+  if (!dipilih && prnTersambung(p)) return;
+  let dev = dipilih || x.dev, dariDaftar = false;
+  if (!dev && navigator.bluetooth.getDevices) { try { dev = (await denganBatas(navigator.bluetooth.getDevices(), 5000)).find(d => d.id === p.devId); dariDaftar = !!dev; } catch (e) { /* tidak didukung */ } }
+  if (!dev) throw new Error('perlu dipilih ulang');
+  try {
+    if (!dipilih && (dariDaftar || !x.pernah)) await tungguIklan(dev, 10000);
+    prnPasangDev(p, dev);
+    const gatt = await denganBatas(prnConnect(p, dev), PRN_BATAS_SAMBUNG, 'Bluetooth tablet tidak menjawab');
+    const j = await denganBatas(prnCariJalur(gatt), PRN_BATAS_CARI, 'Printer tidak menjawab');
+    if (!dev.gatt.connected) throw new Error('GATT Server is disconnected.');
+    x.ch = j.ch; x.nr = j.nr; x.pernah = true; p.pilihUlang = false;
+  } catch (e) {
+    prnPutuskan(dev);                                // jangan tinggalkan sambungan setengah jadi
+    const er = new Error(pesanPrinter(e)); er.asli = (e && e.message) || String(e); throw er;
+  }
 }
 // (v1.19, Ro 14 Des) printer menyambung SENDIRI tanpa tekan tombol: saat aplikasi dibuka, saat tablet bangun dari layar mati,
 // 3 detik setelah printer putus, dan tiap 30 detik selama masih ada yang putus. Tanpa daftar pilihan Bluetooth, jadi tidak butuh tombol.
 // Putus di tengah jalan: disambung lagi di semua Chrome. Setelah aplikasi DIBUKA ULANG: butuh getDevices() (flag Chrome, lihat Pengaturan printer);
 // tanpa itu tetap harus tekan 🖨 sekali per printer.
-let prnAutoJalan = false, prnAutoTimer = null;
+let prnAutoJalan = false, prnAutoTimer = null, prnGagalOto = 0;   // (v1.27) prnGagalOto: gagal berturut-turut -> jeda makin panjang
+function jedaOtoPrinter() { return prnGagalOto < 3 ? 30000 : prnGagalOto < 5 ? 60000 : 120000; }
 function prnBisaAuto() { return !!(navigator.bluetooth && navigator.bluetooth.getDevices); }
-const denganBatas = (pr, ms) => Promise.race([pr, new Promise((_, no) => setTimeout(() => no(new Error('waktu habis')), ms))]);
 async function autoSambungPrinter() {
   if (prnAutoJalan || !navigator.bluetooth) return;
-  prnAutoJalan = true;
+  prnAutoJalan = true; let gagal = false;
   try {
     for (const p of S.printer) {
       if (prnTersambung(p)) continue;
-      try { await denganBatas(sambungPrinter(p, false), 20000); } catch (e) { /* printer mati / jauh: dicoba lagi nanti */ }
+      try { await sambungPrinter(p, false); } catch (e) { gagal = true; /* printer mati / jauh: dicoba lagi nanti */ }
     }
+    if (gagal) prnGagalOto++;
   } finally { prnAutoJalan = false; gambarPrinter(); }
 }
 function jadwalAutoSambung(ms) {
   // printer yang putus di tengah jalan bisa disambung lagi tanpa getDevices (perangkatnya masih diingat sampai aplikasi ditutup)
   if (!navigator.bluetooth || !S.printer.length) return;
   clearTimeout(prnAutoTimer);
-  prnAutoTimer = setTimeout(async () => { await autoSambungPrinter(); if (S.printer.some(p => !prnTersambung(p))) jadwalAutoSambung(30000); }, ms);
+  prnAutoTimer = setTimeout(async () => { await autoSambungPrinter(); if (S.printer.some(p => !prnTersambung(p))) jadwalAutoSambung(jedaOtoPrinter()); }, ms);
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') jadwalAutoSambung(1000); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { prnGagalOto = 0; jadwalAutoSambung(1000); } });
 // kirim byte ke 1 printer (berurutan per printer).
 // (7 Des, v1.13) "GATT operation failed for unknown reason": sering karena potongan 100 byte lebih besar dari batas
 // sambungan Bluetooth (MTU) atau sambungan basi setelah tablet lama diam. Sekarang: kalau gagal -> potongan diperkecil
@@ -1209,8 +1268,9 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 const tunggu = ms => new Promise(r => setTimeout(r, ms));
 const PRN_CEPAT_BYTE = 400, PRN_JEDA_PER_100 = 200;   // 400 byte pertama cepat, sesudahnya 200 ms per 100 byte
 function kirimPrinter(p, data) {
-  PRN[p.id] = PRN[p.id] || { antre: Promise.resolve() };
-  const job = PRN[p.id].antre.then(async () => {
+  const job = prnX(p).antre.then(async () => {
+    const g = PRN[p.id] && PRN[p.id].gantung;   // kasir mencetak: percobaan lama yang tidak dijawab jangan ditunggu lagi
+    if (g && Date.now() - g.mulai >= PRN_BATAS_SAMBUNG) PRN[p.id].gantung = null;
     if (!prnTersambung(p)) await sambungPrinter(p, false);
     let i = 0, coba = 0;
     while (i < data.length) {
@@ -1218,20 +1278,20 @@ function kirimPrinter(p, data) {
       const pot = data.slice(i, i + uk);
       try {
         if (!x.ch) throw new Error('sambungan putus');
-        if (x.nr) await x.ch.writeValueWithoutResponse(pot); else await x.ch.writeValueWithResponse(pot);
+        await denganBatas(x.nr ? x.ch.writeValueWithoutResponse(pot) : x.ch.writeValueWithResponse(pot), PRN_BATAS_TULIS, 'Printer tidak menjawab');
         i += pot.length; coba = 0;
         // (v1.13) data panjang (laporan tutup) dikirim pelan setelah 400 byte pertama: ~500 byte/detik = kira-kira
         // secepat printer 58 mm mencetak, jadi penampung printer tidak penuh. Struk pendek tetap cepat.
         await tunggu(i > PRN_CEPAT_BYTE ? Math.max(30, Math.round(PRN_JEDA_PER_100 * pot.length / 100)) : (uk < 100 ? 30 : 25));
       } catch (e) {
         if (e && e.message === 'perlu dipilih ulang') throw e;
-        if (++coba > 4) throw e;
+        catatPrinter(p, 'Gagal cetak: ' + (e && e.message || e));
+        if (++coba > 4) { const er = new Error(pesanPrinter(e)); prnPutuskan(x.dev); x.ch = null; jadwalAutoSambung(5000); throw er; }
         x.uk = 20;                               // potongan kecil: aman untuk semua printer
         x.gagalTerakhir = String(e && e.message || e);
         await tunggu(250 * coba);
-        if (coba >= 2 || !prnTersambung(p)) {    // sambung ulang dari awal
-          try { if (x.dev && x.dev.gatt && x.dev.gatt.connected) x.dev.gatt.disconnect(); } catch (e2) {}
-          x.ch = null;
+        if (coba >= 2 || !prnTersambung(p) || /tidak menjawab/.test(x.gagalTerakhir)) {    // sambung ulang dari awal
+          x.ch = null; prnPutuskan(x.dev);
           await tunggu(400);
           await sambungPrinter(p, false);
         }
@@ -1360,11 +1420,16 @@ function peringatanPrinter() {
   });
   return w;
 }
+function htmlLogPrinter() {
+  const l = bacaLogPrinter().slice(-30).reverse();
+  return !l.length ? '' : '<details style="margin-top:10px;"><summary class="hint" style="cursor:pointer; padding:8px 0;">Catatan printer (foto ini kalau printer bermasalah)</summary>' +
+    l.map(a => '<div class="hint">' + esc((a.w || '').slice(5, 19) + ' · ' + a.p + ' · ' + a.m + (a.n > 1 ? ' (' + a.n + 'x, terakhir ' + (a.s || '').slice(11, 19) + ')' : '')) + '</div>').join('') + '</details>';
+}
 function dialogPrinter() {
   if (!navigator.bluetooth) { modal('Printer', '<div class="err">Chrome di perangkat ini tidak mendukung Bluetooth. Pakai Chrome terbaru di Android.</div>', [], null, { luar: true }); return; }
   const w = peringatanPrinter();
   modal('Pengaturan printer', '<div class="hint">Diatur per tablet. Printer: nyalakan Bluetooth tablet & printer. Kalau "putus", tekan Sambungkan.</div>' +
-    (prnBisaAuto() ? '<div class="hint" style="color:var(--hijau, #1a7a3d); margin-top:4px;">✓ Sambung otomatis aktif: printer yang menyala tersambung sendiri (cek tiap 30 detik).</div>' +
+    (prnBisaAuto() ? '<div class="hint" style="color:var(--hijau, #1a7a3d); margin-top:4px;">✓ Sambung otomatis aktif: printer yang menyala tersambung sendiri (cek tiap 30 detik sampai 2 menit).</div>' +
       (prnBisaIklan() ? '' : '<div class="hint" style="color:var(--kuning); margin-top:4px;">⚠ Supaya tetap tersambung sendiri setelah aplikasi ditutup & dibuka lagi, aktifkan juga di <b>chrome://flags</b>: ' +
         '<b>Experimental Web Platform features</b> → <b>Enabled</b> → <b>Relaunch</b>. Tanpa ini bisa muncul "printer tidak terdeteksi" → tekan Sambungkan 2x.</div>')
       : '<div class="hint" style="color:var(--kuning); margin-top:6px;">⚠ Sambung otomatis BELUM aktif di Chrome tablet ini, jadi tiap printer harus ditekan Sambungkan setelah aplikasi dibuka ulang.<br>' +
@@ -1378,18 +1443,18 @@ function dialogPrinter() {
       '<span class="pilih"><button data-a="sambung" data-i="' + i + '">Sambungkan</button><button data-a="tes" data-i="' + i + '">Tes</button><button data-a="atur" data-i="' + i + '">Atur</button></span></div>').join('')
       : '<div class="kosongInfo">Belum ada printer.</div>') +
     (w.length ? '<div class="hint" style="color:var(--kuning); margin-top:8px; white-space:pre-line;">⚠ ' + esc(w.join('\n⚠ ')) + '</div>' : '') +
-    '<div class="err" id="prnErr"></div>',
+    '<div class="err" id="prnErr" style="white-space:pre-line;"></div>' + htmlLogPrinter(),
     [{ t: 'Tutup', c: 'ghost', f: tutupModal }, { t: '+ Tambah printer', f: tambahPrinter }], null, { luar: true });
   $('mIsi').onclick = async e => {
     const b = e.target.closest('button[data-a]'); if (!b) return;
     const p = S.printer[Number(b.dataset.i)];
     if (b.dataset.a === 'atur') { dialogAturPrinter(p); return; }
-    b.disabled = true; $('prnErr').textContent = '';
+    b.disabled = true; $('prnErr').textContent = b.dataset.a === 'sambung' && !p.pilihUlang ? 'Menyambungkan... (paling lama 1 menit)' : '';
     try {
       // (v1.21) gagal sambung printer yang sudah dikenal -> tekan Sambungkan sekali lagi = pilih dari daftar Bluetooth (butuh sentuhan baru)
       if (b.dataset.a === 'sambung') {
         if (p.pilihUlang) await sambungPrinter(p, 'ulang');
-        else try { await sambungPrinter(p, false); } catch (e1) {
+        else try { await sambungPrinter(p, 'segar'); } catch (e1) {
           if (e1.message === 'perlu dipilih ulang') await sambungPrinter(p, 'ulang');
           else { p.pilihUlang = true; throw new Error(pesanPrinter(e1) + '\nTekan Sambungkan sekali lagi untuk memilih printer dari daftar Bluetooth.'); }
         }
